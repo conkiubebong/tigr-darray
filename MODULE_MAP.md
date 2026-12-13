@@ -1,0 +1,13 @@
+# Tigr DArray module map
+
+| Source | Responsibility |
+| --- | --- |
+| `darray/__init__.tg` | Public entry point |
+| `darray/_dense.tg` | Owned float64 dense arrays, shape validation, broadcasting and sum |
+| `darray/_matrix.tg` | Packed float64 matrices, multiply, transpose and dot product |
+| `darray/_histogram.tg` | Exact strided byte histograms and rank queries |
+| `tests/` | Independent consumers and numerical conformance |
+
+The library uses the Tigr runtime. Its package has no external Tigr dependencies.
+The matrix and histogram implementations originated in
+[Tigr-DaoMaiVison](https://github.com/conkiubebong/tigr-vision/tree/b43bb0b63b7ac779ea09e4339a19f3b4e84a2ff7a/vision/array).

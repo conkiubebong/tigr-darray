@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+_MAX_RANK: int = 64
+_MAX_ELEMENTS: int = 134217728
+
+
+def _shape_size(shape: list[int]) -> int:
+    if len(shape) > _MAX_RANK:
+        raise ValueError("array rank exceeds 64")
+    empty: bool = False
+    for extent in shape:
+        if extent < 0 or extent > _MAX_ELEMENTS:
+            raise ValueError("invalid array dimension")
+        if extent == 0:
+            empty = True
+    if empty:
+        return 0
+    count: int = 1
+    for extent in shape:
+        if count > _MAX_ELEMENTS // extent:
+            raise ValueError("array element budget exceeded")
+        count *= extent
+    return count
+
+
+class ArrayF64:
+    """Owned row-major float64 array with an independent shape and storage."""
+    shape: list[int]
+    values: list[float]
+
+    def __init__(self, shape: list[int]) -> None:
+        count: int = _shape_size(shape)
+        self.shape = []
+        self.shape.resize(len(shape))
+        self.shape.copy_from(shape, 0, 0, len(shape))
+        self.values = []
+        self.values.resize(count)
+
+
+def array_f64(shape: list[int], values: list[float]) -> ArrayF64:
+    """Copy borrowed shape and row-major values. An empty shape represents a scalar."""
+    count: int = _shape_size(shape)
+    if count != len(values):
+        raise ValueError("array storage does not match its shape")
+    result: ArrayF64 = ArrayF64(shape)
+    result.values.copy_from(values, 0, 0, count)
+    return result
+
+
+def _check(source: ArrayF64) -> None:
+    if _shape_size(source.shape) != len(source.values):
+        raise ValueError("array storage does not match its shape")
+
+
+def _axis_extent(shape: list[int], rank: int, axis: int) -> int:
+    index: int = axis + len(shape) - rank
+    if index < 0:
+        return 1
+    return shape[index]
+
+
+def _broadcast_extent(left: list[int], right: list[int], rank: int, axis: int) -> int:
+    a: int = _axis_extent(left, rank, axis)
+    b: int = _axis_extent(right, rank, axis)
+    if a == 1:
+        return b
+    if a == b or b == 1:
+        return a
+    raise ValueError("incompatible broadcast shapes")
+
+
+def _broadcast_shape(left: list[int], right: list[int]) -> list[int]:
+    rank: int = max(len(left), len(right))
+    result: list[int] = []
+    result.resize(rank)
+    for axis in range(rank):
+        result[axis] = _broadcast_extent(left, right, rank, axis)
+    return result
+
+
+def _broadcast_strides(shape: list[int], rank: int) -> list[int]:
+    strides: list[int] = []
+    strides.resize(rank)
+    step: int = 1
+    leading: int = rank - len(shape)
+    for axis in range(len(shape) - 1, -1, -1):
+        extent: int = shape[axis]
+        if extent > 1:
+            strides[leading + axis] = step
+        step *= extent
+    return strides
+
+
+def _fill_broadcast_sum(result: ArrayF64, left: ArrayF64, right: ArrayF64) -> None:
+    rank: int = len(result.shape)
+    a: list[int] = _broadcast_strides(left.shape, rank)
+    b: list[int] = _broadcast_strides(right.shape, rank)
+    inner: int = rank - 1
+    width: int = result.shape[inner]
+    a_step: int = a[inner]
+    b_step: int = b[inner]
+    coordinates: list[int] = []
+    coordinates.resize(inner)
+    left_at: int = 0
+    right_at: int = 0
+    for row in range(0, len(result.values), width):
+        a_index: int = left_at
+        b_index: int = right_at
+        for i in range(row, row + width):
+            result.values[i] = left.values[a_index] + right.values[b_index]
+            a_index += a_step
+            b_index += b_step
+        for axis in range(inner - 1, -1, -1):
+            coordinates[axis] += 1
+            left_at += a[axis]
+            right_at += b[axis]
+            extent: int = result.shape[axis]
+            if coordinates[axis] < extent:
+                break
+            coordinates[axis] = 0
+            left_at -= a[axis] * extent
+            right_at -= b[axis] * extent
+
+
+def _add_into(left: ArrayF64, right: ArrayF64, result: ArrayF64) -> None:
+    count: int = len(result.values)
+    if len(left.values) == count and len(right.values) == count:
+        for i in range(count):
+            result.values[i] = left.values[i] + right.values[i]
+    elif count > 0:
+        _fill_broadcast_sum(result, left, right)
+
+
+def add_f64(left: ArrayF64, right: ArrayF64) -> ArrayF64:
+    """Add broadcast-compatible arrays, aligning shapes by their trailing axes."""
+    _check(left)
+    _check(right)
+    shape: list[int] = _broadcast_shape(left.shape, right.shape)
+    result: ArrayF64 = ArrayF64(shape)
+    _add_into(left, right, result)
+    return result
+
+
+def add_f64_into(left: ArrayF64, right: ArrayF64, result: ArrayF64) -> None:
+    """Add into owned, preallocated storage with the exact broadcast result shape."""
+    _check(left)
+    _check(right)
+    _check(result)
+    rank: int = max(len(left.shape), len(right.shape))
+    if len(result.shape) != rank:
+        raise ValueError("output shape does not match broadcast shape")
+    for axis in range(rank):
+        if result.shape[axis] != _broadcast_extent(left.shape, right.shape, rank, axis):
+            raise ValueError("output shape does not match broadcast shape")
+    _add_into(left, right, result)
+
+
+def sum_f64(source: ArrayF64) -> float:
+    """Sum all row-major elements using four accumulators. Empty arrays sum to zero."""
+    _check(source)
+    a: float = 0.0
+    b: float = 0.0
+    c: float = 0.0
+    d: float = 0.0
+    count: int = len(source.values)
+    end: int = count & -4
+    for i in range(0, end, 4):
+        a += source.values[i]
+        b += source.values[i + 1]
+        c += source.values[i + 2]
+        d += source.values[i + 3]
+    total: float = (a + b) + (c + d)
+    for i in range(end, count):
+        total += source.values[i]
+    return total

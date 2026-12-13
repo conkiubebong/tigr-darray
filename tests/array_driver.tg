@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from darray import ArrayF64, add_f64, add_f64_into, array_f64, histogram_rank_u8, histogram_u8, sum_f64
+
+
+def _check_ownership() -> None:
+    shape: list[int] = [2, 1]
+    values: list[float] = [1.0, 2.0]
+    ours: ArrayF64 = array_f64(shape, values)
+    shape[0] = 1
+    values[0] = 10.0
+    assert ours.shape[0] == 2 and ours.values[0] == 1.0
+    other: ArrayF64 = array_f64([1], [3.0])
+    result: ArrayF64 = add_f64(ours, other)
+    result.values[0] = 99.0
+    assert ours.values[0] == 1.0 and other.values[0] == 3.0
+    add_f64_into(ours, other, ours)
+    assert ours.values[0] == 4.0 and ours.values[1] == 5.0
+
+
+def _check_invalid() -> None:
+    rejected: bool = False
+    try:
+        wrong: ArrayF64 = array_f64([1, 1], [])
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    try:
+        huge_shape: list[int] = [16384, 16384]
+        huge: ArrayF64 = ArrayF64(huge_shape)
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    try:
+        negative_shape: list[int] = [0, -1]
+        negatives: ArrayF64 = ArrayF64(negative_shape)
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    first_shape: list[int] = [2, 3, 1]
+    first: ArrayF64 = ArrayF64(first_shape)
+    second_shape: list[int] = [4, 1]
+    second: ArrayF64 = ArrayF64(second_shape)
+    try:
+        wrong_shape: ArrayF64 = add_f64(first, second)
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    bad_shape: list[int] = [6]
+    incorrect: ArrayF64 = ArrayF64(bad_shape)
+    incorrect.values[0] = 42.0
+    try:
+        add_f64_into(first, first, incorrect)
+    except ValueError:
+        rejected = True
+    assert rejected and incorrect.values[0] == 42.0
+    rejected = False
+    first.values.resize(2)
+    try:
+        wrong_size: float = sum_f64(first)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def _shape(args: list[str], at: int, rank: int) -> list[int]:
+    result: list[int] = []
+    for index in range(rank):
+        result.append(int(args[at + index]))
+    return result
+
+
+def _broadcast(args: list[str], at: int) -> None:
+    left_rank: int = int(args[at])
+    right_rank: int = int(args[at + left_rank + 1])
+    left_shape: list[int] = _shape(args, at + 1, left_rank)
+    left: ArrayF64 = ArrayF64(left_shape)
+    right_shape: list[int] = _shape(args, at + left_rank + 2, right_rank)
+    right: ArrayF64 = ArrayF64(right_shape)
+    for index in range(len(left.values)):
+        left.values[index] = float((index * 17 + 3) % 29 - 14) / 8.0
+    for index in range(len(right.values)):
+        right.values[index] = float((index * 17 + 9) % 29 - 14) / 8.0
+    result: ArrayF64 = add_f64(left, right)
+    destination: ArrayF64 = ArrayF64(result.shape)
+    add_f64_into(left, right, destination)
+    assert sum_f64(destination) == sum_f64(result)
+    for i in range(len(result.values)):
+        assert destination.values[i] == result.values[i]
+    print(len(result.shape))
+    for extent in result.shape:
+        print(extent)
+    print(int(sum_f64(result) * 8.0))
+    for value in result.values:
+        print(int(value * 8.0))
+
+
+def _histogram(args: list[str], at: int) -> None:
+    stride: int = int(args[at])
+    width: int = int(args[at + 1])
+    height: int = int(args[at + 2])
+    repeated: int = int(args[at + 3])
+    data: bytearray = bytearray(stride * height)
+    for y in range(height):
+        for x in range(stride):
+            data[y * stride + x] = u8((x // repeated * 11 + y * 19) % 251)
+    counts: list[int] = histogram_u8(data, width, height, stride)
+    for hits in counts:
+        print(hits)
+    if width * height > 0:
+        print(histogram_rank_u8(counts, width * height // 2))
+
+
+def _run(args: list[str]) -> None:
+    mode: str = args[len(args) - 1]
+    if mode == "check":
+        _check_ownership()
+        _check_invalid()
+    elif mode == "histogram":
+        _histogram(args, len(args) - 5)
+    else:
+        _broadcast(args, len(args) - int(mode) - 1)
+
+
+_run(sys.argv)

@@ -1,0 +1,9 @@
+{
+  "name": "tigr-darray",
+  "description": "Owned numerical arrays, linear algebra and exact byte statistics for Tigr.",
+  "imports": [
+    "darray"
+  ],
+  "verified_targets": [],
+  "versions": {}
+}
