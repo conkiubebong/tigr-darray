@@ -17,6 +17,19 @@ def _check_ownership() -> None:
     add_f64_into(ours, other, ours)
     assert ours.values[0] == 4.0 and ours.values[1] == 5.0
 
+    matrix_shape: list[int] = [3, 9]
+    row_shape: list[int] = [1, 9]
+    matrix: ArrayF64 = ArrayF64(matrix_shape)
+    row: ArrayF64 = ArrayF64(row_shape)
+    for i in range(len(matrix.values)):
+        matrix.values[i] = float(i)
+    for i in range(len(row.values)):
+        row.values[i] = float(i + 1)
+    add_f64_into(matrix, row, matrix)
+    add_f64_into(row, matrix, matrix)
+    for i in range(len(matrix.values)):
+        assert matrix.values[i] == float(i + 2 * (i % 9 + 1))
+
 
 def _check_invalid() -> None:
     rejected: bool = False

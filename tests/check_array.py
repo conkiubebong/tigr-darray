@@ -54,6 +54,14 @@ def broadcast_cases():
         ((3, 4), (3, 4)),
         ((1, 3, 1), (3, 1)),
         ((1,) * 64, ()),
+        ((3, 5, 9), (5, 9)),
+        ((5, 9), (3, 5, 9)),
+        ((2, 3, 9), (2, 1, 9)),
+        ((2, 1, 9), (2, 3, 9)),
+        ((2, 1, 9), (1, 3, 9)),
+        ((4, 2, 1, 9), (1, 2, 1, 9)),
+        ((8, 0, 9), (1, 9)),
+        ((16, 17), (1, 17)),
     )
     rng = random.Random(412)
     for _ in range(64):
@@ -80,4 +88,4 @@ if __name__ == "__main__":
     parser.add_argument("driver", type=Path)
     options = parser.parse_args()
     verify(options.driver.resolve())
-    print("PASS 72 broadcasts and reductions, 6 histograms and ownership/error checks")
+    print("PASS 80 broadcasts and reductions, 6 histograms and ownership/error checks")

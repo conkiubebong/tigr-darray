@@ -90,6 +90,40 @@ def _broadcast_strides(shape: list[int], rank: int) -> list[int]:
     return strides
 
 
+def _add_span(left: list[float], right: list[float], output: list[float], left_at: int, right_at: int, output_at: int, count: int) -> None:
+    for i in range(count):
+        output[output_at + i] = left[left_at + i] + right[right_at + i]
+
+
+def _is_suffix_tile(shape: list[int], target: list[int]) -> bool:
+    # The shape was already validated. An expanded axis may precede the
+    # contiguous tile, but cannot split it.
+    leading: int = len(target) - len(shape)
+    expanded: bool = False
+    for axis in range(len(shape) - 1, -1, -1):
+        extent: int = shape[axis]
+        if extent != target[leading + axis]:
+            expanded = True
+        elif expanded and extent > 1:
+            return False
+    return True
+
+
+def _repeat_add(left: list[float], right: list[float], output: list[float], width: int) -> None:
+    left_step: int = 0
+    right_step: int = 0
+    if len(left) == len(output):
+        left_step = width
+    if len(right) == len(output):
+        right_step = width
+    left_at: int = 0
+    right_at: int = 0
+    for row in range(0, len(output), width):
+        _add_span(left, right, output, left_at, right_at, row, width)
+        left_at += left_step
+        right_at += right_step
+
+
 def _fill_broadcast_sum(result: ArrayF64, left: ArrayF64, right: ArrayF64) -> None:
     rank: int = len(result.shape)
     a: list[int] = _broadcast_strides(left.shape, rank)
@@ -102,13 +136,19 @@ def _fill_broadcast_sum(result: ArrayF64, left: ArrayF64, right: ArrayF64) -> No
     coordinates.resize(inner)
     left_at: int = 0
     right_at: int = 0
-    for row in range(0, len(result.values), width):
-        a_index: int = left_at
-        b_index: int = right_at
-        for i in range(row, row + width):
-            result.values[i] = left.values[a_index] + right.values[b_index]
-            a_index += a_step
-            b_index += b_step
+    left_values: list[float] = left.values
+    right_values: list[float] = right.values
+    output: list[float] = result.values
+    for row in range(0, len(output), width):
+        if a_step == 1 and b_step == 1:
+            _add_span(left_values, right_values, output, left_at, right_at, row, width)
+        else:
+            a_index: int = left_at
+            b_index: int = right_at
+            for i in range(row, row + width):
+                output[i] = left_values[a_index] + right_values[b_index]
+                a_index += a_step
+                b_index += b_step
         for axis in range(inner - 1, -1, -1):
             coordinates[axis] += 1
             left_at += a[axis]
@@ -128,9 +168,17 @@ def _add_values(left: list[float], right: list[float], output: list[float]) -> N
 
 def _add_into(left: ArrayF64, right: ArrayF64, result: ArrayF64) -> None:
     count: int = len(result.values)
-    if len(left.values) == count and len(right.values) == count:
+    if count == 0:
+        return
+    left_size: int = len(left.values)
+    right_size: int = len(right.values)
+    if left_size == count and right_size == count:
         _add_values(left.values, right.values, result.values)
-    elif count > 0:
+    elif left_size == count and right_size > 1 and _is_suffix_tile(right.shape, result.shape):
+        _repeat_add(left.values, right.values, result.values, right_size)
+    elif right_size == count and left_size > 1 and _is_suffix_tile(left.shape, result.shape):
+        _repeat_add(left.values, right.values, result.values, left_size)
+    else:
         _fill_broadcast_sum(result, left, right)
 
 
