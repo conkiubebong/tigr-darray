@@ -1,9 +1,24 @@
 {
   "name": "tigr-darray",
-  "description": "Owned numerical arrays, linear algebra and exact byte statistics for Tigr.",
+  "description": "Initial Tigr DArray release with float64 arrays, matrix operations, byte histograms, Fourier transforms, sorting, and insertion search.",
   "imports": [
     "darray"
   ],
-  "verified_targets": [],
-  "versions": {}
+  "verified_targets": [
+    "windows-x64",
+    "linux-x64",
+    "macos-x64",
+    "macos-arm64",
+    "android-arm64",
+    "android-armv7"
+  ],
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr-darray/releases/download/v0.1.0/tigr-darray-v0.1.0.zip",
+      "sha256": "88c19fcb85267a5610cf65a7aafb4544c9a596281267b64431aab03be1d73bf2",
+      "date": "2026-12-13",
+      "dependencies": {}
+    }
+  },
+  "latest": "v0.1.0"
 }

@@ -4,8 +4,14 @@
 statistics, sorting and Fourier transforms. Its public import is `darray`. The package uses the DaoMai
 runtime and has no dependency on Vision, DMIV, NumPy or Rust.
 
-Place the `darray/` directory under your project's `modules/` directory or
-pass the checkout to DaoMai with `--path`. Save this as `main.tg`.
+On Windows x64 and Linux x64, install from a project directory with
+`daomai install tigr-darray`. To install a particular version, use
+`daomai install tigr-darray-0.1.0`. For manual installation, extract the
+source ZIP into the project's `modules/` directory so it contains
+`modules/darray/__init__.tg`. You can also pass a source checkout to DaoMai
+with `--path`.
+
+Save this example as `main.tg`.
 
 ```python
 from darray import ArrayF64, add_f64, array_f64, sum_f64
@@ -17,7 +23,9 @@ print(int(sum_f64(grid)))
 ```
 
 Run `daomai build main.tg --strict --release -o main` and launch the binary. On
-Windows use `-o main.exe`. The output is `102`.
+Windows use `-o main.exe`. For a portable DaoMai, add `--path` with the
+directory containing the executable and its bundled `rt/`. The output is
+`102`.
 
 ## Public API
 

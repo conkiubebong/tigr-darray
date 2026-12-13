@@ -3,6 +3,7 @@ name: Packaged DArray ordering
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -53,7 +54,10 @@ jobs:
           $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
           $null = New-Item -ItemType Directory -Path $bundle
           $archive = Join-Path $bundle 'tigr-darray-source.zip'
-          git archive --format=zip -0 -o $archive HEAD darray README.md MODULE_MAP.md LICENSE-APACHE LICENSE-MIT
+          $packer = Join-Path $PWD 'tigr/module/ci/pack-module.ps1'
+          $packOptions = @{ Repo = $PWD.Path; Rev = 'HEAD'; Out = $archive }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $packOptions.Tag = $env:GITHUB_REF_NAME }
+          & $packer @packOptions
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
@@ -123,3 +127,12 @@ jobs:
           chmod +x "bundle/$ORDER_DRIVER"
           python -m pip install --only-binary=:all: numpy==2.5.5
           python -B tests/check_order.py "bundle/$ORDER_DRIVER"
+
+  release:
+    needs: smoke
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    uses: conkiubebong/Tigr/.github/workflows/module-release.yml@9e008b97c989b472852cf2f4f4f741457bd116af
+    with:
+      daomai-release: v0.2.6
