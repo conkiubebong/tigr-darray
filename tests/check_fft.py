@@ -25,6 +25,12 @@ def signal(size, seed, real=False):
 
 def compare(driver, mode, size, n, norm, seed):
     actual = np.fromstring(execute(driver, mode, size, n, norm, seed).stdout, sep=" ")
+    if size == 0:
+        # An explicit length pads the empty input with zeros.
+        bins = n // 2 + 1 if mode == "rfft" else n
+        slots = bins if mode == "irfft" else 2 * bins
+        np.testing.assert_array_equal(actual, np.zeros(slots))
+        return
     data = signal(size, seed, mode == "rfft")
     if mode == "alias":
         expected = np.fft.fft(data, norm=norm)
@@ -50,7 +56,9 @@ def verify(driver, mem_driver=None):
     for case in cases:
         compare(driver, *case)
     assert execute(driver, "errors", 0, 0, "backward", 0).stdout.strip() == "6"
-    print(f"PASS {len(cases)} NumPy FFT cases, alias reuse and six pre-write rejection checks")
+    empty_cases = sum(case[1] == 0 for case in cases)
+    print(f"PASS {len(cases) - empty_cases} NumPy FFT cases, {empty_cases} exact zero-padding cases, "
+          "alias reuse and six pre-write rejection checks")
     if mem_driver is not None:
         for n in (64, 67):
             stats = []

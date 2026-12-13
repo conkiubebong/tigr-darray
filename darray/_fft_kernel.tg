@@ -8,8 +8,8 @@ def _negative_root(out: list[float], at: int, phase: int, period: int, scale: fl
     quarter: int = (4 * phase + period // 2) // period
     radians: float = float(4 * phase - quarter * period) * scale
     x2: float = radians * radians
-    # The residual is at most pi/4. The first omitted Taylor terms are
-    # below binary64 rounding error at that endpoint.
+    # The residual is at most pi/4. The first omitted Taylor terms at
+    # that endpoint have magnitudes below 1.1e-15.
     cosine: float = 1.0 + x2 * (-0.5 + x2 * (0.041666666666666664 + x2 *
         (-0.001388888888888889 + x2 * (0.0000248015873015873 + x2 *
         (-0.0000002755731922398589 + x2 * (0.00000000208767569878681 +
