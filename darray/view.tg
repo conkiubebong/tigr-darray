@@ -1,0 +1,349 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Shared, strided views for float64 arrays."""
+
+from ._dense import ArrayF64, _check, _shape_size, _MAX_ELEMENTS, _MAX_RANK
+
+
+def _index(index: int, extent: int) -> int:
+    if index < 0:
+        index += extent
+    if index < 0 or index >= extent:
+        raise IndexError("array index out of range")
+    return index
+
+
+def _axis(axis: int, rank: int) -> int:
+    if axis < 0:
+        axis += rank
+    if axis < 0 or axis >= rank:
+        raise ValueError("array axis out of range")
+    return axis
+
+
+class ArrayViewF64:
+    """A strided float64 view retaining its backing list across aliases and scopes."""
+
+    _values: list[float]
+    _shape: list[int]
+    _strides: list[int]
+    _offset: int
+    _size: int
+    _length: int
+    _writable: bool
+
+    def __init__(self, values: list[float], shape: list[int], strides: list[int], offset: int = 0, writable: bool = True) -> None:
+        """Validate a view in element units and take an independent metadata snapshot."""
+        size: int = _shape_size(shape)
+        length: int = len(values)
+        rank: int = len(shape)
+        if rank != len(strides) or length > _MAX_ELEMENTS:
+            raise ValueError("array view layout does not match storage")
+        if size == 0:
+            offset = 0
+        else:
+            if offset < 0 or offset >= length:
+                raise ValueError("array view offset out of range")
+            low: int = offset
+            high: int = offset
+            for axis in range(rank):
+                steps: int = shape[axis] - 1
+                if steps > 0:
+                    stride: int = strides[axis]
+                    if stride < 0:
+                        if stride < -(low // steps):
+                            raise ValueError("array view extends before storage")
+                        low += stride * steps
+                    else:
+                        if stride > (length - 1 - high) // steps:
+                            raise ValueError("array view extends past storage")
+                        high += stride * steps
+        self._values = values
+        self._shape = []
+        self._shape.resize(rank)
+        self._shape.copy_from(shape, 0, 0, rank)
+        self._strides = []
+        self._strides.resize(rank)
+        self._strides.copy_from(strides, 0, 0, rank)
+        self._offset = offset
+        self._size = size
+        self._length = length
+        self._writable = writable
+
+    def shape(self) -> list[int]:
+        """Return an independent copy of the axis extents."""
+        result: list[int] = []
+        result.resize(len(self._shape))
+        result.copy_from(self._shape, 0, 0, len(self._shape))
+        return result
+
+    def strides(self) -> list[int]:
+        """Return an independent copy of the signed strides in float64 elements."""
+        result: list[int] = []
+        result.resize(len(self._strides))
+        result.copy_from(self._strides, 0, 0, len(self._strides))
+        return result
+
+    def size(self) -> int:
+        """Return the logical element count."""
+        return self._size
+
+    def writable(self) -> bool:
+        """Return whether this view accepts element writes."""
+        return self._writable
+
+    def _check_storage(self) -> None:
+        if len(self._values) != self._length:
+            raise ValueError("array view backing length changed")
+
+    def _position(self, indices: list[int]) -> int:
+        self._check_storage()
+        if len(indices) != len(self._shape):
+            raise IndexError("array index rank mismatch")
+        if self._size == 0:
+            raise IndexError("array index out of range")
+        position: int = self._offset
+        for axis in range(len(indices)):
+            index: int = _index(indices[axis], self._shape[axis])
+            position += index * self._strides[axis]
+        return position
+
+    def at(self, indices: list[int]) -> float:
+        """Read an element using one index per axis. Negative indices count from the end."""
+        return self._values[self._position(indices)]
+
+    def set(self, indices: list[int], value: float) -> None:
+        """Write an element through to the backing array."""
+        if not self._writable:
+            raise ValueError("array view is read-only")
+        self._values[self._position(indices)] = value
+
+
+def view_f64(source: ArrayF64) -> ArrayViewF64:
+    """Create a writable view of a dense float64 array's current backing storage."""
+    _check(source)
+    steps: list[int] = []
+    rank: int = len(source.shape)
+    steps.resize(rank)
+    if len(source.values) > 0:
+        step: int = 1
+        for axis in range(rank - 1, -1, -1):
+            steps[axis] = step
+            step *= source.shape[axis]
+    return ArrayViewF64(source.values, source.shape, steps)
+
+
+def _clamp_slice_bound(bound: int, extent: int, low: int, high: int) -> int:
+    if bound < 0:
+        bound += extent
+    return min(high, max(low, bound))
+
+
+def slice_axis_f64(source: ArrayViewF64, axis: int, start: int = 0, stop: int = 134217728, step: int = 1, omit_start: bool = False, omit_stop: bool = False) -> ArrayViewF64:
+    """Select a half-open slice along an axis, allowing signed steps and omitted bounds."""
+    source._check_storage()
+    axis = _axis(axis, len(source._shape))
+    if step == 0:
+        raise ValueError("array slice step is zero")
+    extent: int = source._shape[axis]
+    count: int = 0
+    if step > 0:
+        if omit_start:
+            start = 0
+        else:
+            start = _clamp_slice_bound(start, extent, 0, extent)
+        if omit_stop:
+            stop = extent
+        else:
+            stop = _clamp_slice_bound(stop, extent, 0, extent)
+        if start < stop:
+            count = 1 + (stop - start - 1) // step
+    else:
+        if omit_start:
+            start = extent - 1
+        else:
+            start = _clamp_slice_bound(start, extent, -1, extent - 1)
+        if omit_stop:
+            stop = -1
+        else:
+            stop = _clamp_slice_bound(stop, extent, -1, extent - 1)
+        if start > stop:
+            distance: int = start - stop - 1
+            count = 1
+            # If the step exceeds the bound, use one element without negating INT_MIN.
+            if step >= -distance:
+                count += distance // (-step)
+    shape: list[int] = source.shape()
+    strides: list[int] = source.strides()
+    shape[axis] = count
+    offset: int = 0
+    stride: int = strides[axis]
+    strides[axis] = 0
+    if source._size > 0 and count > 0:
+        offset = source._offset + start * stride
+        if count > 1:
+            strides[axis] = stride * step
+    return ArrayViewF64(source._values, shape, strides, offset, source._writable)
+
+
+def index_axis_f64(source: ArrayViewF64, axis: int, index: int) -> ArrayViewF64:
+    """Select one coordinate on an axis and remove that axis."""
+    source._check_storage()
+    rank: int = len(source._shape)
+    axis = _axis(axis, rank)
+    index = _index(index, source._shape[axis])
+    shape: list[int] = []
+    strides: list[int] = []
+    for i in range(rank):
+        if i != axis:
+            shape.append(source._shape[i])
+            strides.append(source._strides[i])
+    offset: int = 0
+    if source._size > 0:
+        offset = source._offset + index * source._strides[axis]
+    return ArrayViewF64(source._values, shape, strides, offset, source._writable)
+
+
+def transpose_view_f64(source: ArrayViewF64, axes: list[int]) -> ArrayViewF64:
+    """Permute all axes without copying the backing values."""
+    source._check_storage()
+    rank: int = len(source._shape)
+    if len(axes) != rank:
+        raise ValueError("array axis permutation rank mismatch")
+    used: list[int] = []
+    used.resize(rank)
+    shape: list[int] = []
+    strides: list[int] = []
+    for raw_axis in axes:
+        axis: int = _axis(raw_axis, rank)
+        if used[axis] != 0:
+            raise ValueError("duplicate axis in array permutation")
+        used[axis] = 1
+        shape.append(source._shape[axis])
+        strides.append(source._strides[axis])
+    return ArrayViewF64(source._values, shape, strides, source._offset, source._writable)
+
+
+def expand_dims_view_f64(source: ArrayViewF64, axis: int) -> ArrayViewF64:
+    """Insert a length-one axis at the specified output axis."""
+    source._check_storage()
+    rank: int = len(source._shape)
+    if rank == _MAX_RANK:
+        raise ValueError("array rank exceeds 64")
+    axis = _axis(axis, rank + 1)
+    shape: list[int] = source.shape()
+    strides: list[int] = source.strides()
+    shape.insert(axis, 1)
+    strides.insert(axis, 0)
+    return ArrayViewF64(source._values, shape, strides, source._offset, source._writable)
+
+
+def broadcast_view_f64(source: ArrayViewF64, shape: list[int]) -> ArrayViewF64:
+    """Broadcast to an exact target shape as a read-only view."""
+    source._check_storage()
+    rank: int = len(source._shape)
+    if len(shape) > _MAX_RANK:
+        raise ValueError("array rank exceeds 64")
+    leading: int = len(shape) - rank
+    if leading < 0:
+        raise ValueError("cannot broadcast to a lower rank")
+    strides: list[int] = []
+    strides.resize(len(shape))
+    for axis in range(rank):
+        extent: int = source._shape[axis]
+        expanded: int = shape[leading + axis]
+        if expanded == extent:
+            strides[leading + axis] = source._strides[axis]
+        elif extent != 1:
+            raise ValueError("incompatible broadcast shape")
+    return ArrayViewF64(source._values, shape, strides, source._offset, False)
+
+
+def copy_view_f64(source: ArrayViewF64) -> ArrayF64:
+    """Materialize a view as an independently owned row-major float64 array."""
+    source._check_storage()
+    out: ArrayF64 = ArrayF64(source._shape)
+    _copy_view_values(source, out.values)
+    return out
+
+
+def copy_view_f64_into(source: ArrayViewF64, destination: ArrayF64) -> None:
+    """Copy into an existing dense array with the exact logical shape."""
+    source._check_storage()
+    _check(destination)
+    if destination.shape != source._shape:
+        raise ValueError("array view output shape mismatch")
+    _copy_view_values(source, destination.values, may_share_storage=True)
+
+
+def _copy_strided_run(values: list[float], destination: list[float], at: int, offset: int, width: int, stride: int) -> None:
+    # Keep the walk in registers inside a run. The caller has checked both ranges.
+    src: int = at
+    for dst in range(offset, offset + width):
+        destination[dst] = values[src]
+        src += stride
+
+
+def _copy_view_values(source: ArrayViewF64, destination: list[float], may_share_storage: bool = False) -> None:
+    if source._size == 0:
+        return
+    width: int = 1
+    inner: int = len(source._shape)
+    while inner > 0:
+        axis: int = inner - 1
+        extent: int = source._shape[axis]
+        if extent > 1 and source._strides[axis] != width:
+            break
+        width *= extent
+        inner -= 1
+    values: list[float] = source._values
+    if inner == 0:
+        destination.copy_from(values, source._offset, 0, width)
+        return
+    if may_share_storage and len(destination) == source._length:
+        # Equal lengths may refer to the same backing list. A strided copy
+        # needs a snapshot because individual writes can change later reads.
+        snapshot: list[float] = []
+        snapshot.resize(source._size)
+        _copy_view_values(source, snapshot)
+        destination.copy_from(snapshot)
+        return
+
+    stride: int = 1
+    if width == 1:
+        # Pack a whole innermost run even if its values are not adjacent,
+        # and advance the outer coordinates only once per run.
+        inner -= 1
+        width = source._shape[inner]
+        stride = source._strides[inner]
+    at: int = source._offset
+    if inner == 0:
+        _copy_strided_run(values, destination, at, 0, width, stride)
+        return
+    if inner == 1:
+        row_stride: int = source._strides[0]
+        for offset in range(0, source._size, width):
+            if stride == 1:
+                destination.copy_from(values, at, offset, width)
+            else:
+                _copy_strided_run(values, destination, at, offset, width, stride)
+            at += row_stride
+        return
+
+    coordinates: list[int] = []
+    coordinates.resize(inner)
+    for offset in range(0, source._size, width):
+        if stride == 1:
+            destination.copy_from(values, at, offset, width)
+        else:
+            _copy_strided_run(values, destination, at, offset, width, stride)
+        # An axis with one element can have any stride. Its coordinate
+        # stays zero, so skip its address contribution on rollover.
+        if offset + width < source._size:
+            for axis in range(inner - 1, -1, -1):
+                last: int = source._shape[axis] - 1
+                if coordinates[axis] < last:
+                    coordinates[axis] += 1
+                    at += source._strides[axis]
+                    break
+                at -= last * source._strides[axis]
+                coordinates[axis] = 0

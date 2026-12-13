@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from darray import ArrayF64, array_f64
+from darray.view import ArrayViewF64, view_f64, slice_axis_f64, index_axis_f64
+from darray.view import transpose_view_f64, expand_dims_view_f64, broadcast_view_f64, copy_view_f64, copy_view_f64_into
+
+
+def _detached() -> ArrayViewF64:
+    shape: list[int] = [2, 3]
+    values: list[float] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    owner: ArrayF64 = array_f64(shape, values)
+    base: ArrayViewF64 = view_f64(owner)
+    return slice_axis_f64(base, 1, step=-1, omit_start=True, omit_stop=True)
+
+
+def _lifetime(rounds: int) -> None:
+    coords: list[int] = [1, 0]
+    for i in range(rounds):
+        detached: ArrayViewF64 = _detached()
+        assert detached.at(coords) == 6.0
+    print(rounds)
+
+
+def _mutation() -> None:
+    shape: list[int] = [2, 3]
+    values: list[float] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    owner: ArrayF64 = array_f64(shape, values)
+    base: ArrayViewF64 = view_f64(owner)
+    reverse: ArrayViewF64 = slice_axis_f64(base, -1, step=-1, omit_start=True, omit_stop=True)
+    indices: list[int] = [-1, 0]
+    reverse.set(indices, 91.0)
+    assert owner.values[5] == 91.0
+    owner.values[5] = 92.0
+    assert reverse.at(indices) == 92.0
+    owner.values = [0.0]
+    assert reverse.at(indices) == 92.0
+
+    axes: list[int] = [1, 0]
+    crossed: ArrayViewF64 = transpose_view_f64(reverse, axes)
+    plane: ArrayViewF64 = index_axis_f64(crossed, 1, -1)
+    added: ArrayViewF64 = expand_dims_view_f64(plane, 0)
+    output_shape: list[int] = [4, 3]
+    broadcast: ArrayViewF64 = broadcast_view_f64(added, output_shape)
+    assert not broadcast.writable() and broadcast.size() == 12
+    assert broadcast.shape() == [4, 3] and broadcast.strides() == [0, -1]
+    out: ArrayF64 = copy_view_f64(broadcast)
+    assert len(out.values) == 12
+    for i in range(4):
+        assert out.values[i * 3] == 92.0 and out.values[i * 3 + 1] == 5.0
+        assert out.values[i * 3 + 2] == 4.0
+    out.values[0] = 77.0
+    assert reverse.at(indices) == 92.0
+
+    rejected: bool = False
+    try:
+        location: list[int] = [1, 2]
+        broadcast.set(location, 5.0)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+    scalar: ArrayViewF64 = index_axis_f64(plane, 0, 0)
+    empty_indices: list[int] = []
+    assert scalar.shape() == [] and scalar.size() == 1
+    assert scalar.at(empty_indices) == 92.0
+    scalar.set(empty_indices, 95.0)
+    assert reverse.at(indices) == 95.0
+
+    # A reused destination may be the backing array of the reversed view.
+    values: list[float] = [1.0, 2.0, 3.0, 4.0, 5.0]
+    shape: list[int] = [5]
+    inplace: ArrayF64 = array_f64(shape, values)
+    forward: ArrayViewF64 = view_f64(inplace)
+    backwards: ArrayViewF64 = slice_axis_f64(forward, 0, step=-1, omit_start=True, omit_stop=True)
+    copy_view_f64_into(backwards, inplace)
+    for i in range(5):
+        assert inplace.values[i] == float(5 - i)
+    out2: ArrayF64 = ArrayF64(shape)
+    copy_view_f64_into(forward, out2)
+    for i in range(5):
+        assert out2.values[i] == inplace.values[i]
+
+
+def _edges() -> None:
+    shape: list[int] = [3]
+    values: list[float] = [1.0, 2.0, 3.0]
+    owner: ArrayF64 = array_f64(shape, values)
+    base: ArrayViewF64 = view_f64(owner)
+    neg: int = -9223372036854775807 - 1
+    pos: int = 9223372036854775807
+    last: ArrayViewF64 = slice_axis_f64(base, 0, step=neg, omit_start=True, omit_stop=True)
+    first: ArrayViewF64 = slice_axis_f64(base, 0, neg, pos, pos)
+    one: list[int] = [0]
+    assert last.size() == 1 and last.at(one) == 3.0
+    assert first.size() == 1 and first.at(one) == 1.0
+    none: ArrayViewF64 = slice_axis_f64(base, 0, stop=-1, step=-1, omit_start=True)
+    assert none.size() == 0
+
+    empty_shape: list[int] = [0, 134217728, 134217728, 134217728]
+    empty: ArrayF64 = ArrayF64(empty_shape)
+    empty_view: ArrayViewF64 = view_f64(empty)
+    empty_slice: ArrayViewF64 = slice_axis_f64(empty_view, 2, step=-1, omit_start=True, omit_stop=True)
+    assert empty_slice.size() == 0
+    empty_copy: ArrayF64 = copy_view_f64(empty_slice)
+    assert empty_copy.shape == empty_shape and len(empty_copy.values) == 0
+
+    rejected: bool = False
+    try:
+        malformed: ArrayViewF64 = slice_axis_f64(base, 0, 0, 2, 0)
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    try:
+        bad_axes: list[int] = [1]
+        malformed_perm: ArrayViewF64 = transpose_view_f64(base, bad_axes)
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    try:
+        unsupported_shape: list[int] = [4]
+        malformed_bcast: ArrayViewF64 = broadcast_view_f64(base, unsupported_shape)
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    try:
+        layout: list[int] = [2]
+        strides: list[int] = [neg]
+        underflow: ArrayViewF64 = ArrayViewF64(owner.values, layout, strides)
+    except ValueError:
+        rejected = True
+    assert rejected
+    rejected = False
+    try:
+        bounds: list[int] = [-4]
+        out_of_bounds: float = first.at(bounds)
+    except IndexError:
+        rejected = True
+    assert rejected
+    owner.values.resize(1)
+    rejected = False
+    try:
+        changed: float = last.at(one)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def _oracle(args: list[str], at: int) -> None:
+    rows: int = int(args[at])
+    cols: int = int(args[at + 1])
+    shape: list[int] = [rows, cols]
+    data: ArrayF64 = ArrayF64(shape)
+    for i in range(len(data.values)):
+        data.values[i] = float(i * 3 - 5)
+    source: ArrayViewF64 = view_f64(data)
+    horizontal: ArrayViewF64 = slice_axis_f64(source, 1, int(args[at + 2]), int(args[at + 3]), int(args[at + 4]),
+                                             int(args[at + 5]) != 0, int(args[at + 6]) != 0)
+    result: ArrayViewF64 = slice_axis_f64(horizontal, 0, int(args[at + 7]), int(args[at + 8]), int(args[at + 9]),
+                                         int(args[at + 10]) != 0, int(args[at + 11]) != 0)
+    if int(args[at + 12]) != 0:
+        axes: list[int] = [1, 0]
+        result = transpose_view_f64(result, axes)
+    out: ArrayF64 = copy_view_f64(result)
+    strides: list[int] = result.strides()
+    print(out.shape[0], out.shape[1], strides[0], strides[1])
+    for item in out.values:
+        print(int(item))
+
+
+def _run(args: list[str]) -> None:
+    n: int = len(args)
+    mode: str = args[n - 1]
+    if mode == "checks":
+        _mutation()
+        _edges()
+        print("view checks")
+    elif mode == "lifetime":
+        _lifetime(int(args[n - 2]))
+    else:
+        _oracle(args, n - 14)
+
+
+_run(sys.argv)
