@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from darray.fft import FftPlanF64, FftWorkspaceF64, fft_f64, ifft_f64, rfft_f64, irfft_f64
+
+
+def _input(n: int, seed: int, complex_values: bool) -> list[float]:
+    data: list[float] = []
+    data.resize(2 * n if complex_values else n)
+    for k in range(n):
+        real: float = float((k * 73 + seed * 61) % 509 - 254) / 256.0
+        if complex_values:
+            data[2 * k] = real
+            data[2 * k + 1] = float((k * 41 + seed * 43) % 503 - 251) / 256.0
+        else:
+            data[k] = real
+    return data
+
+
+def _rejections() -> None:
+    plan: FftPlanF64 = FftPlanF64(3)
+    work: FftWorkspaceF64 = FftWorkspaceF64(3)
+    small: FftWorkspaceF64 = FftWorkspaceF64(2)
+    pairs: list[float] = [2.0, 1.0]
+    odd: list[float] = [2.0]
+    out: list[float] = [9.0, 8.0, 7.0, 6.0, 5.0, 4.0]
+    rejected: int = 0
+    try:
+        plan.execute_into(odd, out, work)
+    except ValueError:
+        rejected += 1
+    try:
+        plan.execute_into(pairs, odd, work)
+    except ValueError:
+        rejected += 1
+    try:
+        plan.execute_into(pairs, out, small)
+    except ValueError:
+        rejected += 1
+    try:
+        plan.execute_into(pairs, out, work, norm="invalid")
+    except ValueError:
+        rejected += 1
+    try:
+        zero: FftPlanF64 = FftPlanF64(0)
+        print(zero.length())
+    except ValueError:
+        rejected += 1
+    try:
+        oversize: FftWorkspaceF64 = FftWorkspaceF64(1048577)
+        print(len(oversize._data))
+    except ValueError:
+        rejected += 1
+    assert rejected == 6
+    for k in range(6):
+        assert out[k] == float(9 - k)
+    print(rejected)
+
+
+def _repeat(n: int, count: int) -> None:
+    plan: FftPlanF64 = FftPlanF64(n)
+    workspace: FftWorkspaceF64 = FftWorkspaceF64(n)
+    source: list[float] = _input(n, 1, True)
+    result: list[float] = []
+    result.resize(2 * n)
+    for repeat in range(count):
+        plan.execute_into(source, result, workspace)
+    if count > 0:
+        dc: float = 0.0
+        for k in range(n):
+            dc += source[2 * k]
+        assert abs(result[0] - dc) < 0.00000001
+    print(count)
+
+
+def _values(mode: str, size: int, n: int, norm: str, seed: int) -> list[float]:
+    source: list[float] = _input(size, seed, mode != "rfft")
+    if mode == "fft":
+        return fft_f64(source, n, norm)
+    if mode == "ifft":
+        return ifft_f64(source, n, norm)
+    if mode == "rfft":
+        return rfft_f64(source, n, norm)
+    if mode == "irfft":
+        return irfft_f64(source, n, norm)
+    plan: FftPlanF64 = FftPlanF64(size)
+    work: FftWorkspaceF64 = FftWorkspaceF64(size)
+    assert plan.length() == size
+    # Exercise exact in-place aliasing in both directions, then another pass
+    # on the same plan and workspace.
+    plan.execute_into(source, source, work, False, norm)
+    plan.execute_into(source, source, work, True, norm)
+    plan.execute_into(source, source, work, False, norm)
+    return source
+
+
+def _main(args: list[str]) -> None:
+    at: int = len(args) - 5
+    mode: str = args[at]
+    size: int = int(args[at + 1])
+    n: int = int(args[at + 2])
+    norm: str = args[at + 3]
+    seed: int = int(args[at + 4])
+    if mode == "errors":
+        _rejections()
+    elif mode == "repeat":
+        _repeat(size, n)
+    else:
+        result: list[float] = _values(mode, size, n, norm, seed)
+        for value in result:
+            print(value)
+
+
+_main(sys.argv)

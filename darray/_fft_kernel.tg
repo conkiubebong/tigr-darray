@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+_HALF_PI: float = 1.5707963267948966
+
+
+def _negative_root(out: list[float], at: int, phase: int, period: int, scale: float) -> None:
+    """Store exp(-2*pi*i*phase/period) for an integer phase in one turn."""
+    quarter: int = (4 * phase + period // 2) // period
+    radians: float = float(4 * phase - quarter * period) * scale
+    x2: float = radians * radians
+    # The residual is at most pi/4. The first omitted Taylor terms are
+    # below binary64 rounding error at that endpoint.
+    cosine: float = 1.0 + x2 * (-0.5 + x2 * (0.041666666666666664 + x2 *
+        (-0.001388888888888889 + x2 * (0.0000248015873015873 + x2 *
+        (-0.0000002755731922398589 + x2 * (0.00000000208767569878681 +
+        x2 * -0.000000000011470745597729725))))))
+    sine: float = radians + radians * x2 * (-0.16666666666666666 +
+        x2 * (0.008333333333333333 + x2 * (-0.0001984126984126984 +
+        x2 * (0.0000027557319223985893 + x2 * (-0.00000002505210838544172 +
+        x2 * (0.00000000016059043836821615 + x2 * -0.0000000000007647163731819816))))))
+    turn: int = quarter & 3
+    if turn == 0:
+        out[at] = cosine
+        out[at + 1] = -sine
+    elif turn == 1:
+        out[at] = -sine
+        out[at + 1] = -cosine
+    elif turn == 2:
+        out[at] = -cosine
+        out[at + 1] = sine
+    else:
+        out[at] = sine
+        out[at + 1] = cosine
+
+
+def _twiddles(out: list[float], span: int) -> None:
+    out.resize(span)
+    scale: float = _HALF_PI / float(span)
+    for k in range(span // 2):
+        _negative_root(out, 2 * k, k, span, scale)
+
+
+def _chirps(chirp: list[float], kernel: list[float], n: int, span: int) -> None:
+    chirp.resize(2 * n)
+    kernel.resize(2 * span)
+    period: int = 2 * n
+    scale: float = _HALF_PI / float(period)
+    kernel[0] = 1.0
+    chirp[0] = 1.0
+    for k in range(1, n):
+        at: int = 2 * k
+        _negative_root(chirp, at, (k * k) % period, period, scale)
+        real: float = chirp[at]
+        imag: float = -chirp[at + 1]
+        reflected: int = 2 * span - at
+        kernel[at] = real
+        kernel[at + 1] = imag
+        kernel[reflected] = real
+        kernel[reflected + 1] = imag
+
+
+def _forward_dif(data: list[float], twiddles: list[float], span: int) -> None:
+    """Transform natural input into bit-reversed output in place."""
+    width: int = 2 * span
+    step: int = 2
+    while width >= 4:
+        half: int = width // 2
+        limit: int = 2 * span
+        for block in range(0, limit, width):
+            end: int = block + half
+            index: int = block
+            twiddle: int = 0
+            while index < end:
+                other: int = index + half
+                ar: float = data[index]
+                ai: float = data[index + 1]
+                br: float = data[other]
+                bi: float = data[other + 1]
+                dr: float = ar - br
+                di: float = ai - bi
+                wr: float = twiddles[twiddle]
+                wi: float = twiddles[twiddle + 1]
+                data[index] = ar + br
+                data[index + 1] = ai + bi
+                data[other] = dr * wr - di * wi
+                data[other + 1] = dr * wi + di * wr
+                twiddle += step
+                index += 2
+        width = half
+        step *= 2
+
+
+def _inverse_dit(data: list[float], twiddles: list[float], span: int) -> None:
+    """Transform bit-reversed input into natural output without scaling."""
+    width: int = 4
+    step: int = span
+    limit: int = 2 * span
+    while width <= limit:
+        half: int = width // 2
+        for block in range(0, limit, width):
+            end: int = block + half
+            index: int = block
+            twiddle: int = 0
+            while index < end:
+                other: int = index + half
+                ar: float = data[index]
+                ai: float = data[index + 1]
+                br: float = data[other]
+                bi: float = data[other + 1]
+                wr: float = twiddles[twiddle]
+                wi: float = twiddles[twiddle + 1]
+                dr: float = br * wr + bi * wi
+                di: float = bi * wr - br * wi
+                data[index] = ar + dr
+                data[index + 1] = ai + di
+                data[other] = ar - dr
+                data[other + 1] = ai - di
+                twiddle += step
+                index += 2
+        width *= 2
+        step //= 2

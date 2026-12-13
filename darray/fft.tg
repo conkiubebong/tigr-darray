@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._fft_kernel import _chirps, _forward_dif, _inverse_dit, _twiddles
+
+
+_FFT_LIMIT: int = 1048576
+
+
+def _fft_span(n: int) -> int:
+    if n < 1 or n > _FFT_LIMIT:
+        raise ValueError("FFT length must be between 1 and 1048576")
+    if (n & (n - 1)) == 0:
+        return n
+    span: int = 1
+    while span < 2 * n - 1:
+        span *= 2
+    return span
+
+
+def _norm_scale(n: int, inverse: bool, norm: str) -> float:
+    if norm == "backward":
+        return 1.0 / float(n) if inverse else 1.0
+    if norm == "forward":
+        return 1.0 if inverse else 1.0 / float(n)
+    if norm != "ortho":
+        raise ValueError("FFT norm must be backward, forward, or ortho")
+    # Newton square root with a power-of-two starting point within 2x.
+    root: float = 1.0
+    remaining: int = n
+    while remaining >= 4:
+        root *= 2.0
+        remaining //= 4
+    value: float = float(n)
+    for step in range(6):
+        root = 0.5 * (root + value / root)
+    return 1.0 / root
+
+
+class FftWorkspaceF64:
+    """Exclusive reusable scratch storage for a transform of the given length."""
+    _data: list[float]
+
+    def __init__(self, n: int) -> None:
+        span: int = _fft_span(n)
+        self._data = []
+        self._data.resize(2 * span)
+
+
+def _load_power_two(data: list[float], samples: list[float], n: int, negative: float) -> None:
+    count: int = min(n, len(samples) // 2)
+    if negative > 0.0:
+        data.copy_from(samples, 0, 0, 2 * count)
+    else:
+        for k in range(count):
+            at: int = 2 * k
+            data[at] = samples[at]
+            data[at + 1] = -samples[at + 1]
+    for tail in range(2 * count, 2 * n):
+        data[tail] = 0.0
+
+
+def _store_power_two(data: list[float], out: list[float], n: int, scale: float, imag_scale: float) -> None:
+    reversed_index: int = 0
+    for k in range(n):
+        at: int = 2 * k
+        source: int = 2 * reversed_index
+        out[at] = data[source] * scale
+        out[at + 1] = data[source + 1] * imag_scale
+        bit: int = n // 2
+        while (reversed_index & bit) != 0:
+            reversed_index ^= bit
+            bit //= 2
+        reversed_index ^= bit
+
+
+def _load_chirp(data: list[float], samples: list[float], chirp: list[float],
+                n: int, span: int, negative: float) -> None:
+    count: int = min(n, len(samples) // 2)
+    for k in range(count):
+        at: int = 2 * k
+        real: float = samples[at]
+        imag: float = samples[at + 1] * negative
+        wr: float = chirp[at]
+        wi: float = chirp[at + 1]
+        data[at] = real * wr - imag * wi
+        data[at + 1] = real * wi + imag * wr
+    for tail in range(2 * count, 2 * span):
+        data[tail] = 0.0
+
+
+def _multiply(data: list[float], kernel: list[float], span: int) -> None:
+    for k in range(0, 2 * span, 2):
+        ar: float = data[k]
+        ai: float = data[k + 1]
+        br: float = kernel[k]
+        bi: float = kernel[k + 1]
+        data[k] = ar * br - ai * bi
+        data[k + 1] = ar * bi + ai * br
+
+
+def _store_chirp(data: list[float], out: list[float], chirp: list[float],
+                 n: int, scale: float, imag_scale: float) -> None:
+    for k in range(0, 2 * n, 2):
+        ar: float = data[k]
+        ai: float = data[k + 1]
+        wr: float = chirp[k]
+        wi: float = chirp[k + 1]
+        out[k] = (ar * wr - ai * wi) * scale
+        out[k + 1] = (ar * wi + ai * wr) * imag_scale
+
+
+class FftPlanF64:
+    """Reusable 1-D complex DFT plan over interleaved float64 pairs."""
+    _n: int
+    _span: int
+    _table: list[float]
+    _chirp: list[float]
+    _kernel: list[float]
+
+    def __init__(self, n: int) -> None:
+        self._span = _fft_span(n)
+        self._n = n
+        self._table = []
+        self._chirp = []
+        self._kernel = []
+        _twiddles(self._table, self._span)
+        if self._span != n:
+            _chirps(self._chirp, self._kernel, n, self._span)
+            _forward_dif(self._kernel, self._table, self._span)
+
+    def length(self) -> int:
+        return self._n
+
+    def execute_into(self, samples: list[float], out: list[float], workspace: FftWorkspaceF64,
+                     inverse: bool = False, norm: str = "backward") -> None:
+        """Transform paired input, truncating or zero-padding to the plan length.
+
+        The output contains exactly twice the plan length in float64 slots.
+        Input and output may be the same list. Use separate workspaces for
+        overlapping executions of the same plan.
+        """
+        if len(samples) % 2 != 0 or len(out) != 2 * self._n:
+            raise ValueError("FFT expects interleaved complex pairs and an exact-size output")
+        if len(workspace._data) != 2 * self._span:
+            raise ValueError("FFT workspace has the wrong length")
+        scale: float = _norm_scale(self._n, inverse, norm)
+        negative: float = -1.0 if inverse else 1.0
+        if self._span == self._n:
+            _load_power_two(workspace._data, samples, self._n, negative)
+            _forward_dif(workspace._data, self._table, self._span)
+            _store_power_two(workspace._data, out, self._n, scale, scale * negative)
+        else:
+            _load_chirp(workspace._data, samples, self._chirp, self._n, self._span, negative)
+            _forward_dif(workspace._data, self._table, self._span)
+            _multiply(workspace._data, self._kernel, self._span)
+            _inverse_dit(workspace._data, self._table, self._span)
+            scale /= float(self._span)
+            _store_chirp(workspace._data, out, self._chirp, self._n, scale, scale * negative)
+
+
+def _transform(samples: list[float], n: int, inverse: bool, norm: str) -> list[float]:
+    if len(samples) % 2 != 0:
+        raise ValueError("FFT expects interleaved complex pairs")
+    length: int = len(samples) // 2 if n == -1 else n
+    plan: FftPlanF64 = FftPlanF64(length)
+    work: FftWorkspaceF64 = FftWorkspaceF64(length)
+    out: list[float] = []
+    out.resize(2 * length)
+    plan.execute_into(samples, out, work, inverse, norm)
+    return out
+
+
+def fft_f64(samples: list[float], n: int = -1, norm: str = "backward") -> list[float]:
+    """Return the forward transform in NumPy frequency order."""
+    return _transform(samples, n, False, norm)
+
+
+def ifft_f64(samples: list[float], n: int = -1, norm: str = "backward") -> list[float]:
+    """Return the inverse transform in ordinary sample order."""
+    return _transform(samples, n, True, norm)
+
+
+def rfft_f64(samples: list[float], n: int = -1, norm: str = "backward") -> list[float]:
+    """Transform real samples and return the nonnegative-frequency pairs."""
+    length: int = len(samples) if n == -1 else n
+    _fft_span(length)
+    count: int = min(length, len(samples))
+    pairs: list[float] = []
+    pairs.resize(2 * count)
+    for k in range(count):
+        pairs[2 * k] = samples[k]
+    spectrum: list[float] = fft_f64(pairs, length, norm)
+    spectrum.resize(2 * (length // 2 + 1))
+    return spectrum
+
+
+def irfft_f64(spectrum: list[float], n: int = -1, norm: str = "backward") -> list[float]:
+    """Invert nonnegative-frequency pairs and return real samples."""
+    if len(spectrum) % 2 != 0:
+        raise ValueError("FFT expects interleaved complex pairs")
+    bins: int = len(spectrum) // 2
+    length: int = 2 * (bins - 1) if n == -1 else n
+    _fft_span(length)
+    pairs: list[float] = []
+    pairs.resize(2 * length)
+    if bins != 0:
+        pairs[0] = spectrum[0]
+    for k in range(1, min(bins, length // 2 + 1)):
+        index: int = 2 * k
+        opposite: int = 2 * (length - k)
+        real: float = spectrum[index]
+        pairs[index] = real
+        if index != opposite:
+            imag: float = spectrum[index + 1]
+            pairs[index + 1] = imag
+            pairs[opposite] = real
+            pairs[opposite + 1] = -imag
+    signal: list[float] = ifft_f64(pairs, length, norm)
+    out: list[float] = []
+    out.resize(length)
+    for k2 in range(length):
+        out[k2] = signal[2 * k2]
+    return out
