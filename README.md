@@ -1,7 +1,7 @@
 # Tigr DArray
 
-`tigr-darray` provides native Tigr numerical arrays, matrix operations and byte
-statistics. Its public import is `darray`. The package uses the DaoMai
+`tigr-darray` provides native Tigr numerical arrays, matrix operations, byte
+statistics and Fourier transforms. Its public import is `darray`. The package uses the DaoMai
 runtime and has no dependency on Vision, DMIV, NumPy or Rust.
 
 Place the `darray/` directory under your project's `modules/` directory or
@@ -100,6 +100,49 @@ is `9`. View consumers use DaoMai's shared ownership mode. The independent
   bulk move. Strided copies take a snapshot when equal backing lengths
   permit source and destination aliasing.
 
+## Fourier transforms
+
+Import the optional one-dimensional FFT from `darray.fft`. Complex values
+are interleaved float64 pairs in `[real, imag, ...]` order. Plans work for
+lengths 1–1,048,576. Powers of two use radix-2 stages with a fused radix-4
+butterfly. Other lengths use Bluestein convolution with cached chirps and
+a radix-2 transform of a zero-padded power of two.
+
+```python
+from darray.fft import FftPlanF64, FftWorkspaceF64
+
+samples: list[float] = [1.0, 0.0, 2.0, 0.0, 3.0, 0.0, 4.0, 0.0]
+plan: FftPlanF64 = FftPlanF64(4)
+work: FftWorkspaceF64 = FftWorkspaceF64(plan.length())
+out: list[float] = []
+out.resize(8)
+plan.execute_into(samples, out, work)
+print(int(out[0]))
+```
+
+- `fft_f64(samples, n=-1, norm="backward")` returns the complex spectrum in
+  NumPy frequency order. `ifft_f64` returns ordered time-domain pairs.
+  `n=-1` infers the input length. An explicit length takes the first samples
+  and zero-pads as needed.
+- `rfft_f64(samples, n=-1, norm="backward")` takes plain real samples and
+  returns `n // 2 + 1` nonnegative-frequency pairs. `irfft_f64` accepts
+  those pairs and returns real samples. Its inferred length is even and
+  equals twice the input bin count minus two. Pass the original length
+  explicitly to invert an odd-length transform.
+- `FftPlanF64(n)` caches coefficients. `length()` reports the configured
+  length. `FftWorkspaceF64(n)` owns scratch storage. Reuse both with
+  `plan.execute_into(samples, out, work, inverse=False, norm="backward")`.
+  The output must hold exactly `2 * n` floats. The same list can be both
+  input and output. Use distinct scratch buffers for concurrent calls.
+- `"backward"` scales the inverse by `1/n`. `"forward"` scales the
+  forward transform by `1/n`. `"ortho"` scales both by `1/sqrt(n)`.
+  Invalid lengths, unpaired complex input, unknown normalization and
+  mismatched buffer sizes raise `ValueError`.
+
+The current entry points operate on lists along one axis. The real
+transforms use the complex kernel with Hermitian symmetry.
+[NumPy DFT definitions](https://numpy.org/doc/2.3/reference/routines.fft.html)
+
 ## Tests
 
 Compile the consumer drivers using `daomai build tests/array_driver.tg --path .
@@ -110,6 +153,11 @@ Compile the consumer drivers using `daomai build tests/array_driver.tg --path .
 These tests use NumPy as an independent oracle. To check views, build
 `tests/view_driver.tg` with `--path . --release -o view-driver` and run
 `python tests/check_view.py ./view-driver`.
+
+Build `tests/fft_driver.tg` with `--path . --release --strict` and run
+`python tests/check_fft.py ./fft-driver` with NumPy 2.3.5. On Windows,
+build a second FFT driver with `--mem-stats --mem-debug` and pass it via
+`--mem-driver` to verify workspace reuse.
 
 This source is available under [MIT](LICENSE-MIT) or
 [Apache-2.0](LICENSE-APACHE), at your option.

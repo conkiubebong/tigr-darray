@@ -4,6 +4,8 @@
 | --- | --- |
 | `darray/__init__.tg` | Public entry point |
 | `darray/view.tg` | Public shared float64 views, indexing, broadcasting and dense copies |
+| `darray/fft.tg` | Public one-dimensional complex and real transforms, plans and workspaces |
+| `darray/_fft_kernel.tg` | Twiddle and chirp generation, radix butterflies and convolution passes |
 | `darray/_dense.tg` | Owned float64 dense arrays, shape validation, broadcasting and sum |
 | `darray/_matrix.tg` | Packed float64 matrices, multiply, transpose and dot product |
 | `darray/_histogram.tg` | Exact strided byte histograms and rank queries |

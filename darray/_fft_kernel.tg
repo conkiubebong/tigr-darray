@@ -59,14 +59,64 @@ def _chirps(chirp: list[float], kernel: list[float], n: int, span: int) -> None:
         kernel[reflected + 1] = imag
 
 
+def _butterfly2(data: list[float]) -> None:
+    ar: float = data[0]
+    ai: float = data[1]
+    br: float = data[2]
+    bi: float = data[3]
+    data[0] = ar + br
+    data[1] = ai + bi
+    data[2] = ar - br
+    data[3] = ai - bi
+
+
+def _butterfly4_blocks(data: list[float], limit: int, inverse: bool) -> None:
+    # Bit reversal swaps the middle pair. The forward tail writes in
+    # that order and the inverse head reads in that order.
+    adjustment: int = 2 * int(inverse)
+    second: int = 2 + adjustment
+    third: int = 4 - adjustment
+    sign: float = float(1 - adjustment)
+    for at in range(0, limit, 8):
+        ar: float = data[at]
+        ai: float = data[at + 1]
+        br: float = data[at + second]
+        bi: float = data[at + second + 1]
+        cr: float = data[at + third]
+        ci: float = data[at + third + 1]
+        dr: float = data[at + 6]
+        di: float = data[at + 7]
+        p_r: float = ar + cr
+        p_i: float = ai + ci
+        q_r: float = br + dr
+        q_i: float = bi + di
+        r_r: float = ar - cr
+        r_i: float = ai - ci
+        s_r: float = (bi - di) * sign
+        s_i: float = (dr - br) * sign
+        data[at] = p_r + q_r
+        data[at + 1] = p_i + q_i
+        data[at + second] = p_r - q_r
+        data[at + second + 1] = p_i - q_i
+        data[at + third] = r_r + s_r
+        data[at + third + 1] = r_i + s_i
+        data[at + 6] = r_r - s_r
+        data[at + 7] = r_i - s_i
+
+
 def _forward_dif(data: list[float], twiddles: list[float], span: int) -> None:
     """Transform natural input into bit-reversed output in place."""
-    width: int = 2 * span
+    if span < 4:
+        if span == 2:
+            _butterfly2(data)
+        return
+    limit: int = 2 * span
+    width: int = limit
     step: int = 2
-    while width >= 4:
+    while width > 8:
         half: int = width // 2
-        limit: int = 2 * span
-        for block in range(0, limit, width):
+        block: int = 0
+        while block < limit:
             end: int = block + half
             index: int = block
             twiddle: int = 0
@@ -86,18 +136,26 @@ def _forward_dif(data: list[float], twiddles: list[float], span: int) -> None:
                 data[other + 1] = dr * wi + di * wr
                 twiddle += step
                 index += 2
+            block += width
         width = half
         step *= 2
+    _butterfly4_blocks(data, limit, False)
 
 
 def _inverse_dit(data: list[float], twiddles: list[float], span: int) -> None:
     """Transform bit-reversed input into natural output without scaling."""
-    width: int = 4
-    step: int = span
+    if span < 4:
+        if span == 2:
+            _butterfly2(data)
+        return
     limit: int = 2 * span
+    _butterfly4_blocks(data, limit, True)
+    width: int = 16
+    step: int = span // 4
     while width <= limit:
         half: int = width // 2
-        for block in range(0, limit, width):
+        block: int = 0
+        while block < limit:
             end: int = block + half
             index: int = block
             twiddle: int = 0
@@ -117,5 +175,6 @@ def _inverse_dit(data: list[float], twiddles: list[float], span: int) -> None:
                 data[other + 1] = ai - di
                 twiddle += step
                 index += 2
+            block += width
         width *= 2
         step //= 2
