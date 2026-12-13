@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Stable float64 sorting and insertion indices for dense arrays."""
+
+from ._dense import ArrayF64, _check, _shape_size
+from ._order_kernel import SortWorkspaceF64, _lane_order, _order_key
+
+
+class ArrayI64:
+    """Owned row-major signed 64-bit integer array."""
+
+    shape: list[int]
+    values: list[int]
+
+    def __init__(self, shape: list[int]) -> None:
+        """Allocate zero-filled values and copy the supplied shape."""
+        size: int = _shape_size(shape)
+        self.shape = []
+        self.shape.resize(len(shape))
+        self.shape.copy_from(shape, 0, 0, len(shape))
+        self.values = []
+        self.values.resize(size)
+
+
+def _order_axis(axis: int, rank: int) -> int:
+    if axis < 0:
+        axis += rank
+    if axis < 0 or axis >= rank:
+        raise ValueError("array sort axis out of range")
+    return axis
+
+
+def _write_values(data: list[float], out: list[float], row: list[float],
+                  order: list[int], base: int, inner: int, width: int) -> None:
+    for i in range(width):
+        row[i] = data[base + order[i] * inner]
+    if inner == 1:
+        out.copy_from(row, 0, base, width)
+    else:
+        for i in range(width):
+            out[base + i * inner] = row[i]
+
+
+def _write_order(out: list[int], order: list[int], base: int, inner: int, width: int) -> None:
+    if inner == 1:
+        out.copy_from(order, 0, base, width)
+    else:
+        for i in range(width):
+            out[base + i * inner] = order[i]
+
+
+def _sort_lanes(source: ArrayF64, destination: ArrayF64, work: SortWorkspaceF64,
+                width: int, inner: int) -> None:
+    if width <= 1:
+        destination.values.copy_from(source.values)
+        return
+    row: list[float] = work._row
+    if len(row) < width:
+        row.resize(width)
+    block: int = width * inner
+    data: list[float] = source.values
+    out: list[float] = destination.values
+    for start in range(0, len(data), block):
+        for base in range(start, start + inner):
+            if _lane_order(data, base, inner, width, work):
+                _write_values(data, out, row, work._second, base, inner, width)
+            else:
+                _write_values(data, out, row, work._first, base, inner, width)
+
+
+def _inner_width(shape: list[int], axis: int) -> int:
+    width: int = 1
+    for i in range(axis + 1, len(shape)):
+        width *= shape[i]
+    return width
+
+
+def sort_f64_into(source: ArrayF64, destination: ArrayF64, work: SortWorkspaceF64,
+                  axis: int = -1, flatten: bool = False) -> None:
+    """Stably sort into an exact-shape buffer. The destination may alias the source."""
+    _check(source)
+    _check(destination)
+    size: int = len(source.values)
+    if flatten:
+        if len(destination.shape) != 1 or destination.shape[0] != size:
+            raise ValueError("flattened sort output shape mismatch")
+        if size > 0:
+            _sort_lanes(source, destination, work, size, 1)
+        return
+    axis = _order_axis(axis, len(source.shape))
+    if destination.shape != source.shape:
+        raise ValueError("array sort output shape mismatch")
+    if size > 0:
+        _sort_lanes(source, destination, work, source.shape[axis], _inner_width(source.shape, axis))
+
+
+def sort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False) -> ArrayF64:
+    """Return a stable ascending copy along an axis or in flattened row-major order."""
+    _check(source)
+    flat_shape: list[int] = [len(source.values)]
+    result: ArrayF64 = ArrayF64(flat_shape if flatten else source.shape)
+    work: SortWorkspaceF64 = SortWorkspaceF64()
+    sort_f64_into(source, result, work, axis, flatten)
+    return result
+
+
+def sort_f64_inplace(source: ArrayF64, work: SortWorkspaceF64, axis: int = -1) -> None:
+    """Stably sort an owned array along an axis without changing its shape."""
+    sort_f64_into(source, source, work, axis)
+
+
+def argsort_f64_into(source: ArrayF64, destination: ArrayI64, work: SortWorkspaceF64,
+                     axis: int = -1, flatten: bool = False) -> None:
+    """Write stable axis-relative indices into a preallocated integer array."""
+    _check(source)
+    size: int = len(source.values)
+    width: int = size
+    inner: int = 1
+    if flatten or len(source.shape) == 0:
+        if not flatten:
+            _order_axis(axis, 1)
+        if len(destination.shape) != 1 or destination.shape[0] != size or len(destination.values) != size:
+            raise ValueError("flattened argsort output shape mismatch")
+    else:
+        axis = _order_axis(axis, len(source.shape))
+        if destination.shape != source.shape or len(destination.values) != size:
+            raise ValueError("array argsort output shape mismatch")
+        if size == 0:
+            return
+        width = source.shape[axis]
+        inner = _inner_width(source.shape, axis)
+    if size == 0:
+        return
+    out: list[int] = destination.values
+    if width == 1:
+        for i in range(size):
+            out[i] = 0
+        return
+    block: int = width * inner
+    data: list[float] = source.values
+    for start in range(0, size, block):
+        for base in range(start, start + inner):
+            if _lane_order(data, base, inner, width, work):
+                _write_order(out, work._second, base, inner, width)
+            else:
+                _write_order(out, work._first, base, inner, width)
+
+
+def argsort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False) -> ArrayI64:
+    """Return indices that stably sort each float64 lane in ascending order."""
+    _check(source)
+    flat_shape: list[int] = [len(source.values)]
+    result: ArrayI64 = ArrayI64(flat_shape if flatten or len(source.shape) == 0 else source.shape)
+    work: SortWorkspaceF64 = SortWorkspaceF64()
+    argsort_f64_into(source, result, work, axis, flatten)
+    return result
+
+
+def _searchsorted(values: list[float], key: int, right: bool, sorter: ArrayI64) -> int:
+    lo: int = 0
+    hi: int = len(values)
+    while lo < hi:
+        mid: int = lo + (hi - lo) // 2
+        at: int = mid
+        if sorter is not None:
+            at = sorter.values[mid]
+            if at < 0 or at >= len(values):
+                raise ValueError("sorter index out of range")
+        candidate: int = _order_key(values[at])
+        if candidate < key or (right and candidate == key):
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _check_search(source: ArrayF64, side: str, sorter: ArrayI64) -> bool:
+    _check(source)
+    if len(source.shape) != 1:
+        raise ValueError("searchsorted source must be one-dimensional")
+    if sorter is not None and (sorter.shape != source.shape or len(sorter.values) != len(source.values)):
+        raise ValueError("sorter must have the same shape as the source")
+    if side == "left":
+        return False
+    if side == "right":
+        return True
+    raise ValueError("searchsorted side must be left or right")
+
+
+def searchsorted_f64(source: ArrayF64, query: ArrayF64, side: str = "left",
+                     sorter: ArrayI64 = None) -> ArrayI64:
+    """Return insertion points with the query shape for a sorted one-dimensional array."""
+    right: bool = _check_search(source, side, sorter)
+    _check(query)
+    result: ArrayI64 = ArrayI64(query.shape)
+    values: list[float] = source.values
+    for i in range(len(query.values)):
+        result.values[i] = _searchsorted(values, _order_key(query.values[i]), right, sorter)
+    return result
+
+
+def searchsorted_scalar_f64(source: ArrayF64, value: float, side: str = "left",
+                            sorter: ArrayI64 = None) -> int:
+    """Return one insertion point. A sorter supplies a permutation of the source."""
+    right: bool = _check_search(source, side, sorter)
+    return _searchsorted(source.values, _order_key(value), right, sorter)

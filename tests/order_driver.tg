@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from darray import ArrayF64, array_f64
+from darray.order import ArrayI64, SortWorkspaceF64, argsort_f64, argsort_f64_into, searchsorted_f64, searchsorted_scalar_f64, sort_f64, sort_f64_inplace, sort_f64_into
+
+
+def _array(args: list[str], first: int) -> ArrayF64:
+    rank: int = int(args[first])
+    shape: list[int] = []
+    shape.resize(rank)
+    for i in range(rank):
+        shape[i] = int(args[first + 1 + i])
+    array: ArrayF64 = ArrayF64(shape)
+    for i in range(len(array.values)):
+        array.values[i] = __float_from_bits(int(args[first + 1 + rank + i]))
+    return array
+
+
+def _shape(shape: list[int]) -> None:
+    print(len(shape))
+    for extent in shape:
+        print(extent)
+
+
+def _float_output(result: ArrayF64) -> None:
+    _shape(result.shape)
+    for value in result.values:
+        print(__float_bits(value))
+
+
+def _int_output(result: ArrayI64) -> None:
+    _shape(result.shape)
+    for value in result.values:
+        print(value)
+
+
+def _reject() -> None:
+    shape: list[int] = [2]
+    data: list[float] = [8.0, 1.0]
+    source: ArrayF64 = array_f64(shape, data)
+    destination: ArrayF64 = array_f64(shape, data)
+    wrong_shape: list[int] = [1, 2]
+    wrong: ArrayF64 = array_f64(wrong_shape, data)
+    invalid: ArrayI64 = ArrayI64(shape)
+    invalid.values[1] = 2
+    bad_indices: ArrayI64 = ArrayI64(wrong_shape)
+    work: SortWorkspaceF64 = SortWorkspaceF64()
+    rejected: int = 0
+    try:
+        sort_f64_into(source, destination, work, 3)
+    except ValueError:
+        rejected += 1
+    try:
+        sort_f64_into(source, wrong, work)
+    except ValueError:
+        rejected += 1
+    try:
+        argsort_f64_into(source, bad_indices, work)
+    except ValueError:
+        rejected += 1
+    try:
+        searchsorted_scalar_f64(wrong, 1.0)
+    except ValueError:
+        rejected += 1
+    try:
+        searchsorted_scalar_f64(source, 1.0, "upper")
+    except ValueError:
+        rejected += 1
+    try:
+        searchsorted_scalar_f64(source, 1.0, "left", bad_indices)
+    except ValueError:
+        rejected += 1
+    try:
+        searchsorted_scalar_f64(source, 1.0, "left", invalid)
+    except ValueError:
+        rejected += 1
+    assert destination.values[0] == 8.0
+    assert destination.values[1] == 1.0
+    assert rejected == 7
+    print(rejected)
+
+
+def _repeat(count: int) -> None:
+    dims: list[int] = [113]
+    source: ArrayF64 = ArrayF64(dims)
+    ordered: ArrayF64 = ArrayF64(dims)
+    index: ArrayI64 = ArrayI64(dims)
+    work: SortWorkspaceF64 = SortWorkspaceF64()
+    for i in range(len(source.values)):
+        source.values[i] = float((i * 31) % 113 - 56)
+    sort_f64_into(source, ordered, work)
+    argsort_f64_into(source, index, work)
+    for _ in range(count):
+        sort_f64_into(source, ordered, work)
+        argsort_f64_into(source, index, work)
+    assert ordered.values[0] == -56.0
+    assert source.values[index.values[112]] == 56.0
+    print(count)
+
+
+def _search(args: list[str], at: int, source: ArrayF64, mode: str) -> None:
+    side: str = args[at]
+    query: ArrayF64 = _array(args, at + 1)
+    if mode == "scalar":
+        print(searchsorted_scalar_f64(source, query.values[0], side))
+    elif mode == "indirect":
+        sorter: ArrayI64 = argsort_f64(source)
+        result: ArrayI64 = searchsorted_f64(source, query, side, sorter)
+        _int_output(result)
+    else:
+        result: ArrayI64 = searchsorted_f64(source, query, side)
+        _int_output(result)
+
+
+def _main(args: list[str]) -> None:
+    first: int = len(args) - 1 - int(args[-1])
+    mode: str = args[first]
+    if mode == "errors":
+        _reject()
+        return
+    if mode == "repeat":
+        _repeat(int(args[first + 1]))
+        return
+    source: ArrayF64 = _array(args, first + 1)
+    at: int = first + 2 + len(source.shape) + len(source.values)
+    if mode == "search" or mode == "scalar" or mode == "indirect":
+        _search(args, at, source, mode)
+        return
+    axis: int = int(args[at])
+    flatten: bool = args[at + 1] == "1"
+    if mode == "inplace":
+        work: SortWorkspaceF64 = SortWorkspaceF64()
+        sort_f64_inplace(source, work, axis)
+        _float_output(source)
+    elif mode == "argsort":
+        order: ArrayI64 = argsort_f64(source, axis, flatten)
+        _int_output(order)
+    else:
+        ordered: ArrayF64 = sort_f64(source, axis, flatten)
+        _float_output(ordered)
+
+
+_main(sys.argv)

@@ -1,7 +1,7 @@
 # Tigr DArray
 
 `tigr-darray` provides native Tigr numerical arrays, matrix operations, byte
-statistics and Fourier transforms. Its public import is `darray`. The package uses the DaoMai
+statistics, sorting and Fourier transforms. Its public import is `darray`. The package uses the DaoMai
 runtime and has no dependency on Vision, DMIV, NumPy or Rust.
 
 Place the `darray/` directory under your project's `modules/` directory or
@@ -48,6 +48,47 @@ Windows use `-o main.exe`. The output is `102`.
   a strided two-dimensional byte array. The input must contain every padded
   row. Counts exclude padding. `histogram_rank_u8(counts, rank)` selects the
   value at the zero-based rank of the histogram's sorted samples.
+
+## Stable float64 sorting and insertion indices
+
+```python
+from darray import ArrayF64, array_f64
+from darray.order import ArrayI64, argsort_f64, searchsorted_scalar_f64
+
+shape: list[int] = [4]
+values: list[float] = [4.0, 1.0, 1.0, 9.0]
+source: ArrayF64 = array_f64(shape, values)
+sorter: ArrayI64 = argsort_f64(source)
+print(searchsorted_scalar_f64(source, 1.0, "right", sorter))
+```
+
+The example prints `2`. Sort and search use ascending float64 order with NaNs
+after positive infinity. NaNs compare equally to one another and the two zero
+signs compare equally. Stable sort preserves their original relative order
+and the original bits.
+
+- `sort_f64(source, axis=-1, flatten=False)` returns an owned array.
+  A negative axis counts from the end. Set `flatten=True` to return a
+  one-dimensional row-major sort with no axis selection.
+- `ArrayI64(shape)` owns row-major signed 64-bit values and a copied shape.
+  `argsort_f64(source, axis=-1, flatten=False)` returns axis-relative
+  indices in an `ArrayI64`. For scalar input, axis `0` or `-1` produces
+  a length-one index array. Scalar value sorting requires `flatten=True`.
+- `SortWorkspaceF64()` retains scratch buffers for calls on the same worker.
+  `sort_f64_into(source, destination, work, axis=-1, flatten=False)` requires
+  an exact output shape and permits aliasing. `sort_f64_inplace(source, work,
+  axis=-1)` sorts within the array's existing shape. `argsort_f64_into`
+  accepts an exact-shape `ArrayI64` destination and the same axis arguments.
+  A workspace supports sequential use.
+- `searchsorted_f64(source, query, side="left", sorter=None)` returns
+  insertion points with the same shape as the float64 query. Use `"left"` for
+  insertion before equal keys or `"right"` for insertion after them.
+  The one-dimensional source must be ascending or have an `ArrayI64`
+  permutation that sorts it. Output indices refer to the sorted order.
+  `searchsorted_scalar_f64(source, value, side="left", sorter=None)`
+  accepts a scalar and returns an integer. Search checks sorter shape and
+  the bounds of indices it reads. Sortedness and permutation validity
+  are caller preconditions.
 
 ## Strided float64 views
 

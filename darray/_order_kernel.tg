@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Stable permutations for lanes of IEEE binary64 values."""
+
+_MAGNITUDE: int = 0x7FFFFFFFFFFFFFFF
+_INFINITY: int = 0x7FF0000000000000
+
+
+def _order_key(value: float) -> int:
+    bits: int = __float_bits(value)
+    magnitude: int = bits & _MAGNITUDE
+    if magnitude == 0:
+        return 0
+    if magnitude > _INFINITY:
+        return _MAGNITUDE
+    if bits < 0:
+        return bits ^ _MAGNITUDE
+    return bits
+
+
+class SortWorkspaceF64:
+    """Scratch storage for sequential calls to the float64 sort operations."""
+
+    _keys: list[int]
+    _first: list[int]
+    _second: list[int]
+    _counts: list[int]
+    _row: list[float]
+
+    def __init__(self) -> None:
+        """Start with empty buffers that grow with the longest sorted lane."""
+        self._keys = []
+        self._first = []
+        self._second = []
+        self._counts = []
+        self._row = []
+
+
+def _insert_order(keys: list[int], order: list[int], length: int) -> None:
+    for index in range(1, length):
+        key: int = keys[index]
+        at: int = index
+        while at > 0:
+            prior: int = order[at - 1]
+            if keys[prior] <= key:
+                break
+            order[at] = prior
+            at -= 1
+        order[at] = index
+
+
+def _radix_digit(keys: list[int], source: list[int], dest: list[int], counts: list[int],
+                 length: int, shift: int, sign_digit: int) -> None:
+    for b in range(256):
+        counts[b] = 0
+    for i in range(length):
+        b: int = ((keys[i] >> shift) & 255) ^ sign_digit
+        counts[b] += 1
+    total: int = 0
+    for b in range(256):
+        count: int = counts[b]
+        counts[b] = total
+        total += count
+    for i in range(length):
+        item: int = source[i]
+        b: int = ((keys[item] >> shift) & 255) ^ sign_digit
+        at: int = counts[b]
+        dest[at] = item
+        counts[b] = at + 1
+
+
+def _radix_order(keys: list[int], first: list[int], second: list[int],
+                 counts: list[int], length: int, variation: int) -> bool:
+    # One digit at a time keeps the counters hot. Digits shared by every
+    # key cannot change the order and can be skipped.
+    flipped: bool = False
+    for shift in range(0, 64, 8):
+        if ((variation >> shift) & 255) != 0:
+            sign_digit: int = 128 if shift == 56 else 0
+            if flipped:
+                _radix_digit(keys, second, first, counts, length, shift, sign_digit)
+            else:
+                _radix_digit(keys, first, second, counts, length, shift, sign_digit)
+            flipped = not flipped
+    return flipped
+
+
+def _lane_order(values: list[float], base: int, stride: int, length: int,
+                work: SortWorkspaceF64) -> bool:
+    """Populate one of the two index buffers. True selects the second."""
+    keys: list[int] = work._keys
+    order: list[int] = work._first
+    if len(keys) < length:
+        keys.resize(length)
+        order.resize(length)
+    first: int = _order_key(values[base])
+    previous: int = first
+    variation: int = 0
+    ascending: bool = True
+    descending: bool = True
+    at: int = base
+    for i in range(length):
+        key: int = _order_key(values[at])
+        if i > 0:
+            if key < previous:
+                ascending = False
+            else:
+                descending = False
+        keys[i] = key
+        order[i] = i
+        variation |= key ^ first
+        previous = key
+        at += stride
+    if ascending:
+        return False
+    if descending:
+        for i in range(length):
+            order[i] = length - 1 - i
+        return False
+    if length <= 32:
+        _insert_order(keys, order, length)
+        return False
+    if len(work._second) < length:
+        work._second.resize(length)
+        work._counts.resize(256)
+    return _radix_order(keys, order, work._second, work._counts, length, variation)
