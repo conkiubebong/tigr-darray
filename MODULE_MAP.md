@@ -8,6 +8,7 @@
 | `darray/_fft_kernel.tg` | Twiddle and chirp generation, radix butterflies and convolution passes |
 | `darray/order.tg` | Public dense float64 sort, integer permutations, and insertion indices |
 | `darray/_order_kernel.tg` | Float64 key order, stable radix and short-lane permutations, scratch reuse |
+| `darray/_search_kernel.tg` | Direct float64 insertion search, interleaved probes and ordered traversals |
 | `darray/_dense.tg` | Owned float64 dense arrays, shape validation, broadcasting and sum |
 | `darray/_matrix.tg` | Packed float64 matrices, multiply, transpose and dot product |
 | `darray/_histogram.tg` | Exact strided byte histograms and rank queries |

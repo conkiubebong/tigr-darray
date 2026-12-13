@@ -4,6 +4,7 @@
 from ._dense import ArrayF64, _check, _shape_size
 from ._order_kernel import SortWorkspaceF64, _lane_order, _INFINITY, _MAGNITUDE
 from ._order_kernel import _ORDER_SECOND, _ORDER_FORWARD, _ORDER_REVERSE
+from ._search_kernel import _search_direct, _search_direct_one
 
 
 class ArrayI64:
@@ -216,29 +217,10 @@ def argsort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False,
     return result
 
 
-def _search_numeric(values: list[float], value: float, right: bool) -> int:
-    remaining: int = len(values)
-    if remaining == 0:
-        return 0
-    # base + remaining stays within the list. Halving the remaining
-    # span each time gives the same step count for every numeric probe.
-    base: int = 0
-    while remaining > 1:
-        half: int = remaining >> 1
-        candidate: float = values[base + half]
-        before: bool = candidate <= value if right else candidate < value
-        base += half * int(before)
-        remaining -= half
-    last: float = values[base]
-    return base + int(last <= value if right else last < value)
-
-
-def _searchsorted(values: list[float], value: float, right: bool, sorter: ArrayI64) -> int:
+def _search_indirect(values: list[float], value: float, right: bool, sorter: ArrayI64) -> int:
     # For numeric probes, comparisons against NaNs in the sorted suffix
     # are false. Only a left-side NaN probe needs a separate predicate.
     nan: bool = (__float_bits(value) & _MAGNITUDE) > _INFINITY
-    if sorter is None and not nan:
-        return _search_numeric(values, value, right)
     size: int = len(values)
     if nan and right:
         return size
@@ -246,11 +228,9 @@ def _searchsorted(values: list[float], value: float, right: bool, sorter: ArrayI
     hi: int = size
     while lo < hi:
         mid: int = (lo + hi) >> 1
-        at: int = mid
-        if sorter is not None:
-            at = sorter.values[mid]
-            if at < 0 or at >= size:
-                raise ValueError("sorter index out of range")
+        at: int = sorter.values[mid]
+        if at < 0 or at >= size:
+            raise ValueError("sorter index out of range")
         candidate: float = values[at]
         before: bool = False
         if nan:
@@ -279,20 +259,48 @@ def _check_search(source: ArrayF64, side: str, sorter: ArrayI64) -> bool:
     raise ValueError("searchsorted side must be left or right")
 
 
+def _search_into(values: list[float], probes: list[float], out: list[int],
+                 right: bool, sorter: ArrayI64) -> None:
+    if sorter is None:
+        _search_direct(values, probes, out, right)
+    else:
+        for i in range(len(probes)):
+            out[i] = _search_indirect(values, probes[i], right, sorter)
+
+
 def searchsorted_f64(source: ArrayF64, query: ArrayF64, side: str = "left",
                      sorter: ArrayI64 = None) -> ArrayI64:
     """Return insertion points with the query shape for a sorted one-dimensional array."""
     right: bool = _check_search(source, side, sorter)
     _check(query)
     result: ArrayI64 = ArrayI64(query.shape)
-    values: list[float] = source.values
-    for i in range(len(query.values)):
-        result.values[i] = _searchsorted(values, query.values[i], right, sorter)
+    _search_into(source.values, query.values, result.values, right, sorter)
     return result
+
+
+def searchsorted_f64_into(source: ArrayF64, query: ArrayF64, destination: ArrayI64,
+                          side: str = "left", sorter: ArrayI64 = None) -> None:
+    """Write insertion indices into a reusable array with the exact query shape.
+
+    Direct search needs no scratch allocation. Search with a sorter stages its
+    result so that destination may share the sorter's storage.
+    """
+    right: bool = _check_search(source, side, sorter)
+    _check(query)
+    if destination.shape != query.shape or len(destination.values) != len(query.values):
+        raise ValueError("searchsorted output shape mismatch")
+    if sorter is None:
+        _search_direct(source.values, query.values, destination.values, right)
+    else:
+        indices: ArrayI64 = ArrayI64(query.shape)
+        _search_into(source.values, query.values, indices.values, right, sorter)
+        destination.values.copy_from(indices.values)
 
 
 def searchsorted_scalar_f64(source: ArrayF64, value: float, side: str = "left",
                             sorter: ArrayI64 = None) -> int:
     """Return one insertion point. A sorter supplies a permutation of the source."""
     right: bool = _check_search(source, side, sorter)
-    return _searchsorted(source.values, value, right, sorter)
+    if sorter is None:
+        return _search_direct_one(source.values, value, right)
+    return _search_indirect(source.values, value, right, sorter)

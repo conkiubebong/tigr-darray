@@ -183,23 +183,61 @@ def check_search(exe):
     return count
 
 
+def check_search_batches(exe):
+    sizes = (
+        (0, 17, "ordered"),
+        (31, 7, "random"),
+        (32, 7, "random"),
+        (32, 129, "ordered"),
+        (33, 11, "mixed"),
+        (127, 16, "ordered"),
+        (129, 16, "ordered"),
+        (257, 53, "mixed"),
+        (8191, 65, "random"),
+        (8192, 65, "random"),
+        (8193, 79, "random"),
+        (8193, 67, "mixed"),
+        (32781, 129, "ordered"),
+    )
+    passed = 0
+    for (width, count, pattern), side in product(sizes, ("left", "right")):
+        source = (np.arange(width) // 3).astype(np.float64)
+        if width > 2:
+            source[-2:] = [np.inf, np.nan]
+        positions = np.arange(count)
+        ranks = (
+            positions * (width + 9) // max(1, count - 1) - 4
+            if pattern == "ordered"
+            else (17 + 137 * positions) % (width + 9) - 4
+        )
+        probes = (ranks // 3).astype(np.float64)
+        if pattern == "mixed":
+            probes[positions % 13 == 3] = np.nan
+        actual = read_array(run(exe, "search-stress", width, count, pattern, side))
+        np.testing.assert_array_equal(actual, np.searchsorted(source, probes, side))
+        passed += 1
+    return passed
+
+
 def verify(exe, mem_driver=None):
     sorts = check_sort(exe)
-    searches = check_search(exe)
+    searches = check_search(exe) + check_search_batches(exe)
     assert run(exe, "errors").stdout.strip() == "7"
+    assert run(exe, "search-errors").stdout.strip() == "3"
     print(
-        f"PASS {sorts} sort/argsort cases, {searches} searchsorted cases and seven rejections"
+        f"PASS {sorts} sort/argsort cases, {searches} searchsorted cases and ten rejections"
     )
     if mem_driver is not None:
         pattern = re.compile(r"mem: alloc=(\d+) free=\d+ live=(\d+) peak=(\d+)")
-        counts = []
-        for runs in (0, 10, 1000):
-            match = pattern.search(run(mem_driver, "repeat", runs).stderr)
-            assert match
-            counts.append(tuple(map(int, match.groups())))
-        assert counts[0][:2] == counts[1][:2] == counts[2][:2], counts
-        assert counts[2][2] <= counts[1][2] + 64, counts
-        print("PASS steady sorting workspace", counts)
+        for mode, label in (("repeat", "sorting workspace"), ("search-repeat", "search output")):
+            counts = []
+            for runs in (0, 10, 1000):
+                match = pattern.search(run(mem_driver, mode, runs).stderr)
+                assert match
+                counts.append(tuple(map(int, match.groups())))
+            assert counts[0][:2] == counts[1][:2] == counts[2][:2], counts
+            assert counts[2][2] <= counts[1][2] + 64, counts
+            print(f"PASS steady {label}", counts)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Direct insertion-point kernels for sorted float64 storage."""
+
+
+def _search_numeric(values: list[float], value: float, right: bool) -> int:
+    remaining: int = len(values)
+    if remaining == 0:
+        return 0
+    # base + remaining stays within the list.
+    base: int = 0
+    while remaining > 1:
+        half: int = remaining >> 1
+        candidate: float = values[base + half]
+        before: bool = candidate <= value if right else candidate < value
+        base += half * int(before)
+        remaining -= half
+    last: float = values[base]
+    return base + int(last <= value if right else last < value)
+
+
+def _search_direct_one(values: list[float], value: float, right: bool) -> int:
+    if value != value:
+        if right:
+            return len(values)
+        # A NaN inserts after +infinity and before every NaN on the left.
+        return _search_numeric(values, __float_from_bits(0x7FF0000000000000), True)
+    return _search_numeric(values, value, right)
+
+
+def _search_quad(values: list[float], probes: list[float], out: list[int],
+                 start: int, right: bool) -> None:
+    q0: float = probes[start]
+    q1: float = probes[start + 1]
+    q2: float = probes[start + 2]
+    q3: float = probes[start + 3]
+    if q0 != q0 or q1 != q1 or q2 != q2 or q3 != q3:
+        for i in range(start, start + 4):
+            out[i] = _search_direct_one(values, probes[i], right)
+        return
+    b0: int = 0
+    b1: int = 0
+    b2: int = 0
+    b3: int = 0
+    remaining: int = len(values)
+    # Interleaving four independent base indices allows their loads to overlap.
+    while remaining > 1:
+        half: int = remaining >> 1
+        if right:
+            b0 += half * int(values[b0 + half] <= q0)
+            b1 += half * int(values[b1 + half] <= q1)
+            b2 += half * int(values[b2 + half] <= q2)
+            b3 += half * int(values[b3 + half] <= q3)
+        else:
+            b0 += half * int(values[b0 + half] < q0)
+            b1 += half * int(values[b1 + half] < q1)
+            b2 += half * int(values[b2 + half] < q2)
+            b3 += half * int(values[b3 + half] < q3)
+        remaining -= half
+    if right:
+        out[start] = b0 + int(values[b0] <= q0)
+        out[start + 1] = b1 + int(values[b1] <= q1)
+        out[start + 2] = b2 + int(values[b2] <= q2)
+        out[start + 3] = b3 + int(values[b3] <= q3)
+    else:
+        out[start] = b0 + int(values[b0] < q0)
+        out[start + 1] = b1 + int(values[b1] < q1)
+        out[start + 2] = b2 + int(values[b2] < q2)
+        out[start + 3] = b3 + int(values[b3] < q3)
+
+
+def _nondecreasing_numeric(probes: list[float]) -> bool:
+    previous: float = probes[0]
+    for i in range(1, len(probes)):
+        current: float = probes[i]
+        if not previous <= current:
+            return False
+        previous = current
+    return True
+
+
+def _search_ordered(values: list[float], probes: list[float], out: list[int],
+                    right: bool) -> None:
+    stop: int = len(values)
+    base: int = 0
+    for i in range(len(probes)):
+        pivot: float = probes[i]
+        while base < stop:
+            item: float = values[base]
+            if not (item <= pivot if right else item < pivot):
+                break
+            base += 1
+        out[i] = base
+
+
+def _search_sparse_ordered(values: list[float], probes: list[float], out: list[int],
+                           right: bool) -> None:
+    stop: int = len(values)
+    base: int = 0
+    for i in range(len(probes)):
+        pivot: float = probes[i]
+        first: int = base
+        last: int = base
+        step: int = 1
+        # Reuse the previous insertion point, then bracket this query by
+        # doubling the span until reaching an upper bound.
+        while last < stop:
+            item: float = values[last]
+            if not (item <= pivot if right else item < pivot):
+                break
+            first = last + 1
+            last = min(stop, base + step)
+            step *= 2
+        while first < last:
+            mid: int = (first + last) >> 1
+            item = values[mid]
+            if item <= pivot if right else item < pivot:
+                first = mid + 1
+            else:
+                last = mid
+        base = first
+        out[i] = base
+
+
+def _search_direct(values: list[float], probes: list[float], out: list[int],
+                   right: bool) -> None:
+    n: int = len(values)
+    count: int = len(probes)
+    if n == 0:
+        for i in range(count):
+            out[i] = 0
+        return
+    if count >= 16 and _nondecreasing_numeric(probes):
+        if n <= 8 * count:
+            _search_ordered(values, probes, out, right)
+        else:
+            _search_sparse_ordered(values, probes, out, right)
+        return
+    end: int = 0
+    if n >= 32:
+        end = count - count % 4
+        for i in range(0, end, 4):
+            _search_quad(values, probes, out, i, right)
+    for i in range(end, count):
+        out[i] = _search_direct_one(values, probes[i], right)

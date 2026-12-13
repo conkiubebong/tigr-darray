@@ -86,6 +86,11 @@ compare equally. Stable sort preserves their relative order and original bits.
   insertion before equal keys or `"right"` for insertion after them.
   The one-dimensional source must be ascending or have an `ArrayI64`
   permutation that sorts it. Output indices refer to the sorted order.
+  `searchsorted_f64_into(source, query, destination, side="left", sorter=None)`
+  writes into an `ArrayI64` with the exact query shape. Direct search reuses the
+  output without allocating scratch storage. Indirect search stages the
+  indices so the destination may share the sorter's storage and an invalid
+  sorter index leaves the destination intact.
   `searchsorted_scalar_f64(source, value, side="left", sorter=None)`
   accepts a scalar and returns an integer. Search checks sorter shape and
   the bounds of indices it reads. Sortedness and permutation validity
