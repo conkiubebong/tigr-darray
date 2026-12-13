@@ -170,6 +170,16 @@ def check_search(exe):
             )
             assert actual == np.searchsorted(sorted_source, value, side)
             count += 1
+    # Exercise both sides of the dense fixed-step search, including the
+    # last slot of odd-sized intervals and a trailing NaN.
+    for width, side in product((2, 3, 7, 8, 31, 32, 33, 127, 128, 129, 257), ("left", "right")):
+        positions = np.arange(width)
+        source = (positions // 2).astype(np.float64)
+        source[-1] = np.nan
+        probes = np.concatenate(([-np.inf], source[:-1] - 0.5, source[:-1], [np.inf, np.nan]))
+        actual = read_array(run(exe, "search", *argument(source), side, *argument(probes)))
+        np.testing.assert_array_equal(actual, np.searchsorted(source, probes, side))
+        count += 1
     return count
 
 

@@ -216,10 +216,29 @@ def argsort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False,
     return result
 
 
+def _search_numeric(values: list[float], value: float, right: bool) -> int:
+    remaining: int = len(values)
+    if remaining == 0:
+        return 0
+    # base + remaining stays within the list. Halving the remaining
+    # span each time gives the same step count for every numeric probe.
+    base: int = 0
+    while remaining > 1:
+        half: int = remaining >> 1
+        candidate: float = values[base + half]
+        before: bool = candidate <= value if right else candidate < value
+        base += half * int(before)
+        remaining -= half
+    last: float = values[base]
+    return base + int(last <= value if right else last < value)
+
+
 def _searchsorted(values: list[float], value: float, right: bool, sorter: ArrayI64) -> int:
     # For numeric probes, comparisons against NaNs in the sorted suffix
     # are false. Only a left-side NaN probe needs a separate predicate.
     nan: bool = (__float_bits(value) & _MAGNITUDE) > _INFINITY
+    if sorter is None and not nan:
+        return _search_numeric(values, value, right)
     size: int = len(values)
     if nan and right:
         return size
