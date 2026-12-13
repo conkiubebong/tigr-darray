@@ -24,7 +24,13 @@
       "sha256": "3c61b0ad6b774bf25debdc2f98e5ac08435e053d4d88f335f725756b3dd68c98",
       "date": "2026-12-13",
       "dependencies": {}
+    },
+    "v0.1.2": {
+      "url": "https://github.com/conkiubebong/tigr-darray/releases/download/v0.1.2/tigr-darray-v0.1.2.zip",
+      "sha256": "113dead19190f6f42974e26fa7f3439796418e4d8864f481b0fb798d7fd39a1c",
+      "date": "2026-12-13",
+      "dependencies": {}
     }
   },
-  "latest": "v0.1.1"
+  "latest": "v0.1.2"
 }
