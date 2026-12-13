@@ -31,7 +31,15 @@ def _order_axis(axis: int, rank: int) -> int:
 
 
 def _write_values(data: list[float], out: list[float], row: list[float],
-                  order: list[int], base: int, inner: int, width: int) -> None:
+                  order: list[int], base: int, inner: int, width: int, disjoint: bool) -> None:
+    if disjoint:
+        if inner == 1:
+            for i in range(width):
+                out[base + i] = data[base + order[i]]
+        else:
+            for i in range(width):
+                out[base + i * inner] = data[base + order[i] * inner]
+        return
     if len(row) < width:
         row.resize(width)
     for i in range(width):
@@ -77,25 +85,26 @@ def _write_order(out: list[int], order: list[int], base: int, inner: int, width:
 
 
 def _sort_lanes(source: ArrayF64, destination: ArrayF64, work: SortWorkspaceF64,
-                width: int, inner: int) -> None:
+                width: int, inner: int, descending: bool, disjoint: bool = False) -> None:
     if width <= 1:
         destination.values.copy_from(source.values)
         return
     row: list[float] = work._row
     block: int = width * inner
     data: list[float] = source.values
+    key_direction: int = -1 if descending else 0
     out: list[float] = destination.values
     for start in range(0, len(data), block):
         for base in range(start, start + inner):
-            direction: int = _lane_order(data, base, inner, width, work)
+            direction: int = _lane_order(data, base, inner, width, work, key_direction)
             if direction == _ORDER_FORWARD:
                 _write_forward(data, out, base, inner, width)
             elif direction == _ORDER_REVERSE:
                 _write_reverse(data, out, row, base, inner, width)
             elif direction == _ORDER_SECOND:
-                _write_values(data, out, row, work._second, base, inner, width)
+                _write_values(data, out, row, work._second, base, inner, width, disjoint)
             else:
-                _write_values(data, out, row, work._first, base, inner, width)
+                _write_values(data, out, row, work._first, base, inner, width, disjoint)
 
 
 def _inner_width(shape: list[int], axis: int) -> int:
@@ -106,7 +115,7 @@ def _inner_width(shape: list[int], axis: int) -> int:
 
 
 def sort_f64_into(source: ArrayF64, destination: ArrayF64, work: SortWorkspaceF64,
-                  axis: int = -1, flatten: bool = False) -> None:
+                  axis: int = -1, flatten: bool = False, descending: bool = False) -> None:
     """Stably sort into an exact-shape buffer. The destination may alias the source."""
     _check(source)
     _check(destination)
@@ -115,34 +124,42 @@ def sort_f64_into(source: ArrayF64, destination: ArrayF64, work: SortWorkspaceF6
         if len(destination.shape) != 1 or destination.shape[0] != size:
             raise ValueError("flattened sort output shape mismatch")
         if size > 0:
-            _sort_lanes(source, destination, work, size, 1)
+            _sort_lanes(source, destination, work, size, 1, descending)
         return
     axis = _order_axis(axis, len(source.shape))
     if destination.shape != source.shape:
         raise ValueError("array sort output shape mismatch")
     if size > 0:
-        _sort_lanes(source, destination, work, source.shape[axis], _inner_width(source.shape, axis))
+        _sort_lanes(source, destination, work, source.shape[axis], _inner_width(source.shape, axis), descending)
 
 
-def sort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False) -> ArrayF64:
-    """Return a stable ascending copy along an axis or in flattened row-major order."""
+def sort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False,
+             descending: bool = False) -> ArrayF64:
+    """Return a stable sorted copy with NaNs last in either direction."""
     _check(source)
+    size: int = len(source.values)
+    width: int = size
+    inner: int = 1
     if not flatten:
-        _order_axis(axis, len(source.shape))
-    flat_shape: list[int] = [len(source.values)]
+        axis = _order_axis(axis, len(source.shape))
+        width = source.shape[axis]
+        inner = _inner_width(source.shape, axis)
+    flat_shape: list[int] = [size]
     result: ArrayF64 = ArrayF64(flat_shape if flatten else source.shape)
-    work: SortWorkspaceF64 = SortWorkspaceF64()
-    sort_f64_into(source, result, work, axis, flatten)
+    if size > 0:
+        work: SortWorkspaceF64 = SortWorkspaceF64()
+        _sort_lanes(source, result, work, width, inner, descending, True)
     return result
 
 
-def sort_f64_inplace(source: ArrayF64, work: SortWorkspaceF64, axis: int = -1) -> None:
+def sort_f64_inplace(source: ArrayF64, work: SortWorkspaceF64, axis: int = -1,
+                     descending: bool = False) -> None:
     """Stably sort an owned array along an axis without changing its shape."""
-    sort_f64_into(source, source, work, axis)
+    sort_f64_into(source, source, work, axis, False, descending)
 
 
 def argsort_f64_into(source: ArrayF64, destination: ArrayI64, work: SortWorkspaceF64,
-                     axis: int = -1, flatten: bool = False) -> None:
+                     axis: int = -1, flatten: bool = False, descending: bool = False) -> None:
     """Write stable axis-relative indices into a preallocated integer array."""
     _check(source)
     size: int = len(source.values)
@@ -170,9 +187,10 @@ def argsort_f64_into(source: ArrayF64, destination: ArrayI64, work: SortWorkspac
         return
     block: int = width * inner
     data: list[float] = source.values
+    key_direction: int = -1 if descending else 0
     for start in range(0, size, block):
         for base in range(start, start + inner):
-            direction: int = _lane_order(data, base, inner, width, work)
+            direction: int = _lane_order(data, base, inner, width, work, key_direction)
             if direction == _ORDER_FORWARD:
                 for j in range(width):
                     out[base + j * inner] = j
@@ -185,15 +203,16 @@ def argsort_f64_into(source: ArrayF64, destination: ArrayI64, work: SortWorkspac
                 _write_order(out, work._first, base, inner, width)
 
 
-def argsort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False) -> ArrayI64:
-    """Return indices that stably sort each float64 lane in ascending order."""
+def argsort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False,
+                descending: bool = False) -> ArrayI64:
+    """Return stable axis-relative indices with NaNs last in either direction."""
     _check(source)
     if not flatten:
         _order_axis(axis, max(1, len(source.shape)))
     flat_shape: list[int] = [len(source.values)]
     result: ArrayI64 = ArrayI64(flat_shape if flatten or len(source.shape) == 0 else source.shape)
     work: SortWorkspaceF64 = SortWorkspaceF64()
-    argsort_f64_into(source, result, work, axis, flatten)
+    argsort_f64_into(source, result, work, axis, flatten, descending)
     return result
 
 

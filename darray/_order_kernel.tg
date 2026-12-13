@@ -9,23 +9,25 @@ _ORDER_FORWARD: int = 2
 _ORDER_REVERSE: int = 3
 
 
-def _order_key(value: float) -> int:
+def _order_key(value: float, direction: int) -> int:
     bits: int = __float_bits(value)
     magnitude: int = bits & _MAGNITUDE
-    if magnitude == 0:
-        return 0
     if magnitude > _INFINITY:
         return _MAGNITUDE
-    return bits ^ ((bits >> 63) & _MAGNITUDE)
+    # Negate the magnitude for negative values or the opposite sort order.
+    # Both zero signs have key zero and all NaNs retain the greatest key.
+    sign: int = (bits >> 63) ^ direction
+    return (magnitude ^ sign) - sign
 
 
-def _order_direction(values: list[float], base: int, stride: int, length: int) -> int:
-    previous: int = _order_key(values[base])
+def _order_direction(values: list[float], base: int, stride: int, length: int,
+                     key_direction: int) -> int:
+    previous: int = _order_key(values[base], key_direction)
     ascending: bool = True
     descending: bool = True
     at: int = base + stride
     for i in range(1, length):
-        key: int = _order_key(values[at])
+        key: int = _order_key(values[at], key_direction)
         if key < previous:
             ascending = False
         else:
@@ -68,18 +70,37 @@ def _insert_order(keys: list[int], order: list[int], length: int) -> None:
         order[at] = index
 
 
-def _radix_digit(keys: list[int], source: list[int], dest: list[int], counts: list[int],
-                 length: int, shift: int, sign_digit: int) -> None:
+def _radix_prefix(counts: list[int], bins: int) -> None:
+    total: int = 0
+    for b in range(bins):
+        count: int = counts[b]
+        counts[b] = total
+        total += count
+
+
+def _radix_offsets(keys: list[int], counts: list[int], length: int,
+                   shift: int, sign_digit: int) -> None:
     for b in range(256):
         counts[b] = 0
     for i in range(length):
         b: int = ((keys[i] >> shift) & 255) ^ sign_digit
         counts[b] += 1
-    total: int = 0
-    for b in range(256):
-        count: int = counts[b]
-        counts[b] = total
-        total += count
+    _radix_prefix(counts, 256)
+
+
+def _radix_first_digit(keys: list[int], dest: list[int], counts: list[int],
+                       length: int, shift: int, sign_digit: int) -> None:
+    _radix_offsets(keys, counts, length, shift, sign_digit)
+    for i in range(length):
+        b: int = ((keys[i] >> shift) & 255) ^ sign_digit
+        at: int = counts[b]
+        dest[at] = i
+        counts[b] = at + 1
+
+
+def _radix_digit(keys: list[int], source: list[int], dest: list[int], counts: list[int],
+                 length: int, shift: int, sign_digit: int) -> None:
+    _radix_offsets(keys, counts, length, shift, sign_digit)
     for i in range(length):
         item: int = source[i]
         b: int = ((keys[item] >> shift) & 255) ^ sign_digit
@@ -92,8 +113,12 @@ def _radix_order(keys: list[int], first: list[int], second: list[int],
                  counts: list[int], length: int, variation: int) -> bool:
     # One digit at a time keeps the counters hot. Digits shared by every
     # key cannot change the order and can be skipped.
-    flipped: bool = False
-    for shift in range(0, 64, 8):
+    shift: int = 0
+    while ((variation >> shift) & 255) == 0:
+        shift += 8
+    _radix_first_digit(keys, second, counts, length, shift, 128 if shift == 56 else 0)
+    flipped: bool = True
+    for shift in range(shift + 8, 64, 8):
         if ((variation >> shift) & 255) != 0:
             sign_digit: int = 128 if shift == 56 else 0
             if flipped:
@@ -104,10 +129,50 @@ def _radix_order(keys: list[int], first: list[int], second: list[int],
     return flipped
 
 
+def _radix_packed_digit(source: list[int], dest: list[int], counts: list[int],
+                         length: int, shift: int, mask: int, sign_digit: int) -> None:
+    # The high bits carry the key; the common low bits carry its input index.
+    for b in range(mask + 1):
+        counts[b] = 0
+    for i in range(length):
+        b: int = ((source[i] >> shift) & mask) ^ sign_digit
+        counts[b] += 1
+    _radix_prefix(counts, mask + 1)
+    for i in range(length):
+        word: int = source[i]
+        b: int = ((word >> shift) & mask) ^ sign_digit
+        at: int = counts[b]
+        dest[at] = word
+        counts[b] = at + 1
+
+
+def _radix_packed(keys: list[int], order: list[int], counts: list[int],
+                  length: int, variation: int, index_mask: int, shift: int) -> None:
+    for i in range(length):
+        keys[i] = (keys[i] & ~index_mask) | i
+    flipped: bool = False
+    for at in range(shift, 64, 8):
+        bits: int = min(8, 64 - at)
+        mask: int = (1 << bits) - 1
+        if ((variation >> at) & mask) != 0:
+            sign_digit: int = 1 << (bits - 1) if at + bits == 64 else 0
+            if flipped:
+                _radix_packed_digit(order, keys, counts, length, at, mask, sign_digit)
+            else:
+                _radix_packed_digit(keys, order, counts, length, at, mask, sign_digit)
+            flipped = not flipped
+    if flipped:
+        for i in range(length):
+            order[i] &= index_mask
+    else:
+        for i in range(length):
+            order[i] = keys[i] & index_mask
+
+
 def _lane_order(values: list[float], base: int, stride: int, length: int,
-                work: SortWorkspaceF64) -> int:
+                work: SortWorkspaceF64, key_direction: int) -> int:
     """Select an existing direction or populate the index buffer for a lane."""
-    direction: int = _order_direction(values, base, stride, length)
+    direction: int = _order_direction(values, base, stride, length, key_direction)
     if direction != _ORDER_FIRST:
         return direction
     keys: list[int] = work._keys
@@ -115,21 +180,35 @@ def _lane_order(values: list[float], base: int, stride: int, length: int,
     if len(keys) < length:
         keys.resize(length)
         order.resize(length)
-    first: int = _order_key(values[base])
+    first: int = _order_key(values[base], key_direction)
     variation: int = 0
     at: int = base
     for i in range(length):
-        key: int = _order_key(values[at])
+        key: int = _order_key(values[at], key_direction)
         keys[i] = key
-        order[i] = i
         variation |= key ^ first
         at += stride
     if length <= 32:
+        for i in range(length):
+            order[i] = i
         _insert_order(keys, order, length)
+        return _ORDER_FIRST
+    if len(work._counts) == 0:
+        work._counts.resize(256)
+    # The lane is non-monotone, so at least one bit differs. Reuse the
+    # shared suffix only when it has enough space for every input index.
+    index_bits: int = 0
+    while ((length - 1) >> index_bits) != 0:
+        index_bits += 1
+    index_mask: int = (1 << index_bits) - 1
+    if (variation & index_mask) == 0:
+        shift: int = index_bits
+        while ((variation >> shift) & 1) == 0:
+            shift += 1
+        _radix_packed(keys, order, work._counts, length, variation, index_mask, shift)
         return _ORDER_FIRST
     if len(work._second) < length:
         work._second.resize(length)
-        work._counts.resize(256)
     if _radix_order(keys, order, work._second, work._counts, length, variation):
         return _ORDER_SECOND
     return _ORDER_FIRST

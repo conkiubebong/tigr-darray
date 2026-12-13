@@ -68,6 +68,19 @@ def cases():
         yield rng.choice(exceptional, size=shape)
     for width in (2, 16, 31, 32, 33, 129, 255, 256, 257, 983):
         yield rng.bit_generator.random_raw(width).view(np.float64)
+    # A single digit can be the sign bit alone. Stable ties still carry their
+    # input indices even when all remaining key bits are shared.
+    yield np.tile([2.0, -2.0, 2.0], 23)
+    for width in (33, 64, 65, 257):
+        # Pack indices into a constant nonzero suffix and vary digit parity.
+        mantissa = rng.integers(0, 4096, width, dtype=np.uint64) << 12
+        bits = 0x3FF0000000000005 | mantissa
+        yield bits.view(np.float64)
+        # A strided axis alternates a packable lane and a full-entropy lane
+        # while reusing both permutation buffers in the same operation.
+        yield np.stack((bits, rng.bit_generator.random_raw(width)), axis=1).view(
+            np.float64
+        )
     yield np.arange(200, dtype=np.float64)
     yield np.arange(200, 0, -1, dtype=np.float64)
     yield np.repeat(np.arange(23, 0, -1, dtype=np.float64), 3)
@@ -77,12 +90,22 @@ def cases():
 
 def check_sort(exe):
     count = 0
+    native_descending = np.lib.NumpyVersion(np.__version__) >= "2.5.0"
     for array in cases():
         axes = [None, *range(-array.ndim, array.ndim)] if array.ndim else [None]
-        for axis in axes:
+        for axis, descending in product(axes, (False, True)):
             flatten = axis is None
-            args = (*argument(array), axis if axis is not None else -1, int(flatten))
-            indices = np.argsort(array, axis=axis, stable=True)
+            args = (
+                *argument(array),
+                axis if axis is not None else -1,
+                int(flatten),
+                int(descending),
+            )
+            if native_descending:
+                indices = np.argsort(array, axis=axis, stable=True, descending=descending)
+            else:
+                # NumPy before 2.5 has ascending order only.
+                indices = np.argsort(-array if descending else array, axis=axis, stable=True)
             ordered_bits = (
                 array.ravel()[indices]
                 if flatten
@@ -99,9 +122,9 @@ def check_sort(exe):
                     read_array(run(exe, "inplace", *args)), ordered_bits
                 )
                 count += 1
-    for axis in (-1, 0):
+    for axis, descending in product((-1, 0), (False, True)):
         scalar = np.array(4.0)
-        args = (*argument(scalar), axis, 0)
+        args = (*argument(scalar), axis, 0, int(descending))
         np.testing.assert_array_equal(
             read_array(run(exe, "argsort", *args)),
             np.argsort(scalar, axis, stable=True),

@@ -62,24 +62,25 @@ sorter: ArrayI64 = argsort_f64(source)
 print(searchsorted_scalar_f64(source, 1.0, "right", sorter))
 ```
 
-The example prints `2`. Sort and search use ascending float64 order with NaNs
-after positive infinity. NaNs compare equally to one another and the two zero
-signs compare equally. Stable sort preserves their original relative order
-and the original bits.
+The example prints `2`. Sorting defaults to ascending float64 order. Set
+`descending=True` to reverse numeric order. NaNs come last in both
+directions. NaNs compare equally to one another and the two zero signs
+compare equally. Stable sort preserves their relative order and original bits.
 
-- `sort_f64(source, axis=-1, flatten=False)` returns an owned array.
+- `sort_f64(source, axis=-1, flatten=False, descending=False)` returns an owned array.
   A negative axis counts from the end. Set `flatten=True` to return a
   one-dimensional row-major sort with no axis selection.
 - `ArrayI64(shape)` owns row-major signed 64-bit values and a copied shape.
-  `argsort_f64(source, axis=-1, flatten=False)` returns axis-relative
+  `argsort_f64(source, axis=-1, flatten=False, descending=False)` returns axis-relative
   indices in an `ArrayI64`. For scalar input, axis `0` or `-1` produces
   a length-one index array. Scalar value sorting requires `flatten=True`.
 - `SortWorkspaceF64()` retains scratch buffers for calls on the same worker.
-  `sort_f64_into(source, destination, work, axis=-1, flatten=False)` requires
-  an exact output shape and permits aliasing. `sort_f64_inplace(source, work,
-  axis=-1)` sorts within the array's existing shape. `argsort_f64_into`
-  accepts an exact-shape `ArrayI64` destination and the same axis arguments.
-  A workspace supports sequential use.
+  `sort_f64_into(source, destination, work, axis=-1, flatten=False, descending=False)` requires
+  an exact output shape and permits aliasing.
+  `sort_f64_inplace(source, work, axis=-1, descending=False)` sorts within
+  the array's existing shape.
+  `argsort_f64_into(source, destination, work, axis=-1, flatten=False, descending=False)`
+  accepts an exact-shape `ArrayI64` destination. A workspace supports sequential use.
 - `searchsorted_f64(source, query, side="left", sorter=None)` returns
   insertion points with the same shape as the float64 query. Use `"left"` for
   insertion before equal keys or `"right"` for insertion after them.

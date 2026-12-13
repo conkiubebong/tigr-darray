@@ -1,0 +1,125 @@
+name: Packaged DArray ordering
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TIGR_REVISION: a94a57f9f3deee139762f56618b4171faeb69cf5
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: conkiubebong/Tigr
+          ref: ${{ env.TIGR_REVISION }}
+          path: tigr
+          persist-credentials: false
+      - name: Bootstrap DaoMai and build from the source ZIP
+        shell: pwsh
+        run: |
+          $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
+          $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
+          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
+          $stdlib = Join-Path $PWD 'tigr/compiler'
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.6'
+          Invoke-WebRequest "$release/tigr-v0.2.6-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne '3E32AD4D0FCFCA656C54D8E59F46B002123B08996F47D5FCB31509AE3ECC5439') {
+            throw 'DaoMai seed checksum mismatch'
+          }
+          Expand-Archive $seed $homeDir
+          Push-Location tigr
+          try {
+            $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp', 'compiler/rt', 'compiler/wasm',
+                       'vendor/tigr-pe', 'vendor/tigr-bytesutil', 'vendor/tigr-sha256') |
+              ForEach-Object { '--path'; $_ }
+            & "$homeDir/daomai.exe" build cli/daomai.tg @paths --release -o $compiler
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+          $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
+          $null = New-Item -ItemType Directory -Path $bundle
+          $archive = Join-Path $bundle 'tigr-darray-source.zip'
+          git archive --format=zip -0 -o $archive HEAD darray README.md MODULE_MAP.md LICENSE-APACHE LICENSE-MIT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
+          Expand-Archive $archive "$consumer/modules"
+          Copy-Item tests/order_driver.tg $consumer
+          Push-Location $consumer
+          try {
+            foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
+              $name = "order-$target"
+              if ($target -eq 'windows-x64') { $name += '.exe' }
+              & $compiler build order_driver.tg --path $stdlib --release --strict --target $target -o (Join-Path $bundle $name)
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            Pop-Location
+          }
+          Get-ChildItem $bundle -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content -Encoding ascii (Join-Path $bundle 'SHA256SUMS')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darray-source-and-order-drivers
+          path: ${{ runner.temp }}/bundle
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            binary: order-windows-x64.exe
+          - runner: ubuntu-24.04
+            binary: order-linux-x64
+          - runner: macos-15-intel
+            binary: order-macos-x64
+          - runner: macos-15
+            binary: order-macos-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: darray-source-and-order-drivers
+          path: bundle
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify checksums and test the packaged module
+        shell: bash
+        env:
+          ORDER_DRIVER: ${{ matrix.binary }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          bundle = Path("bundle")
+          for entry in (bundle / "SHA256SUMS").read_text(encoding="ascii").splitlines():
+              digest, name = entry.split("  ", 1)
+              if hashlib.sha256((bundle / name).read_bytes()).hexdigest() != digest:
+                  raise SystemExit(f"Checksum mismatch for {name}")
+          PY
+          chmod +x "bundle/$ORDER_DRIVER"
+          python -m pip install --only-binary=:all: numpy==2.5.5
+          python -B tests/check_order.py "bundle/$ORDER_DRIVER"

@@ -86,15 +86,18 @@ def _repeat(count: int) -> None:
     ordered: ArrayF64 = ArrayF64(dims)
     index: ArrayI64 = ArrayI64(dims)
     work: SortWorkspaceF64 = SortWorkspaceF64()
+    fraction: ArrayF64 = ArrayF64(dims)
     for i in range(len(source.values)):
-        source.values[i] = float((i * 31) % 113 - 56)
-    sort_f64_into(source, ordered, work)
-    argsort_f64_into(source, index, work)
-    for _ in range(count):
+        rank: int = (i * 31) % 113
+        source.values[i] = float(rank - 56)
+        fraction.values[i] = __float_from_bits(4607182418800017408 + rank)
+    for _ in range(count + 1):
         sort_f64_into(source, ordered, work)
         argsort_f64_into(source, index, work)
-    assert ordered.values[0] == -56.0
-    assert source.values[index.values[112]] == 56.0
+        sort_f64_into(fraction, ordered, work, -1, False, True)
+        argsort_f64_into(fraction, index, work, -1, False, True)
+    assert ordered.values[112] == 1.0
+    assert fraction.values[index.values[0]] == ordered.values[0]
     print(count)
 
 
@@ -128,15 +131,16 @@ def _main(args: list[str]) -> None:
         return
     axis: int = int(args[at])
     flatten: bool = args[at + 1] == "1"
+    descending: bool = args[at + 2] == "1"
     if mode == "inplace":
         work: SortWorkspaceF64 = SortWorkspaceF64()
-        sort_f64_inplace(source, work, axis)
+        sort_f64_inplace(source, work, axis, descending)
         _float_output(source)
     elif mode == "argsort":
-        order: ArrayI64 = argsort_f64(source, axis, flatten)
+        order: ArrayI64 = argsort_f64(source, axis, flatten, descending)
         _int_output(order)
     else:
-        ordered: ArrayF64 = sort_f64(source, axis, flatten)
+        ordered: ArrayF64 = sort_f64(source, axis, flatten, descending)
         _float_output(ordered)
     if mode != "inplace":
         start: int = first + 2 + len(source.shape)
