@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from darray import ArrayF64, MatmulWorkspaceF64, matmul_array_f64, matmul_array_f64_into
+
+
+def _shape_arg(text: str) -> list[int]:
+    shape: list[int] = []
+    if text != "scalar":
+        parts: list[str] = text.split(",")
+        for extent in parts:
+            shape.append(int(extent))
+    return shape
+
+
+def _array(text: str, seed: int, divisor: float = 128.0) -> ArrayF64:
+    shape: list[int] = _shape_arg(text)
+    result: ArrayF64 = ArrayF64(shape)
+    for i in range(len(result.values)):
+        result.values[i] = float((i * 71 + seed) % 101 - 50) / divisor
+    return result
+
+
+def _alias_checks() -> None:
+    a: ArrayF64 = _array("2,2", 19)
+    b: ArrayF64 = _array("2,2", 31)
+    reference: ArrayF64 = matmul_array_f64(a, b)
+    work: MatmulWorkspaceF64 = MatmulWorkspaceF64()
+    matmul_array_f64_into(a, b, a, work)
+    for i in range(4):
+        assert a.values[i] == reference.values[i]
+    a2: ArrayF64 = _array("2,2", 19)
+    matmul_array_f64_into(a2, b, b, work)
+    for i in range(4):
+        assert b.values[i] == reference.values[i]
+    self_product: ArrayF64 = matmul_array_f64(a2, a2)
+    matmul_array_f64_into(a2, a2, a2, work)
+    for i in range(4):
+        assert a2.values[i] == self_product.values[i]
+    wrong: ArrayF64 = _array("4", 11)
+    first: float = wrong.values[0]
+    rejected: bool = False
+    try:
+        matmul_array_f64_into(a2, b, wrong, work)
+    except ValueError:
+        rejected = True
+    assert rejected and wrong.values[0] == first
+
+
+def _special_values() -> None:
+    a: ArrayF64 = _array("2,1", 19)
+    b: ArrayF64 = _array("1,2", 31)
+    a.values[0] = __float_from_bits(0x7ff0000000000000)
+    a.values[1] = 2.0
+    b.values[0] = 0.0
+    b.values[1] = -2.0
+    result: ArrayF64 = matmul_array_f64(a, b)
+    assert result.values[0] != result.values[0]
+    assert __float_bits(result.values[1]) == -4503599627370496
+    assert result.values[2] == 0.0 and result.values[3] == -4.0
+    empty: ArrayF64 = _array("2,0", 0)
+    no_rows: ArrayF64 = _array("0,1", 0)
+    out: ArrayF64 = _array("2,1", 7)
+    work: MatmulWorkspaceF64 = MatmulWorkspaceF64()
+    matmul_array_f64_into(empty, no_rows, out, work)
+    assert __float_bits(out.values[0]) == 0 and __float_bits(out.values[1]) == 0
+
+
+def _stress(rounds: int) -> None:
+    left: ArrayF64 = _array("2,1,3,4", 19)
+    right: ArrayF64 = _array("1,3,4,2", 31)
+    expected: ArrayF64 = matmul_array_f64(left, right)
+    out: ArrayF64 = _array("2,3,3,2", 0)
+    work: MatmulWorkspaceF64 = MatmulWorkspaceF64()
+    matmul_array_f64_into(left, right, out, work)
+    for _ in range(rounds):
+        matmul_array_f64_into(left, right, out, work)
+        assert out.values[0] == expected.values[0] and out.values[35] == expected.values[35]
+    # Shrinking and regrowing a workspace must reset old coordinates and spans.
+    other_left: ArrayF64 = _array("1,3,4", 19)
+    other_right: ArrayF64 = _array("4,1", 31)
+    smaller: ArrayF64 = _array("1,3,1", 0)
+    matmul_array_f64_into(other_left, other_right, smaller, work)
+    small_expected: ArrayF64 = matmul_array_f64(other_left, other_right)
+    for i in range(3):
+        assert smaller.values[i] == small_expected.values[i]
+    matmul_array_f64_into(left, right, out, work)
+    for j in range(36):
+        assert out.values[j] == expected.values[j]
+    _alias_checks()
+    _special_values()
+    print("PASS alias-safe output, IEEE values, positive zero and repeated products")
+
+
+def _owned_product(left: ArrayF64, right: ArrayF64) -> float:
+    result: ArrayF64 = matmul_array_f64(left, right)
+    return result.values[0]
+
+
+def _owned_stress(rounds: int) -> None:
+    left: ArrayF64 = _array("2,1,3,4", 19)
+    right: ArrayF64 = _array("1,3,4,2", 31)
+    expected: float = _owned_product(left, right)
+    for _ in range(rounds):
+        assert _owned_product(left, right) == expected
+    print("PASS allocating products release temporary state")
+
+
+def _invalid_product(left: ArrayF64, right: ArrayF64) -> None:
+    rejected: bool = False
+    try:
+        result: ArrayF64 = matmul_array_f64(left, right)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def _rejection_stress(rounds: int) -> None:
+    left: ArrayF64 = _array("2,3,4", 19)
+    bad_batch: ArrayF64 = _array("3,4,2", 31)
+    bad_inner: ArrayF64 = _array("2,5,2", 31)
+    empty_left: ArrayF64 = _array("16384,0", 19)
+    empty_right: ArrayF64 = _array("0,16384", 31)
+    for _ in range(rounds):
+        _invalid_product(left, bad_batch)
+        _invalid_product(left, bad_inner)
+        _invalid_product(empty_left, empty_right)
+    print("PASS incompatible and over-budget products release temporary state")
+
+
+def _show(input: ArrayF64, bits: bool) -> None:
+    print(len(input.shape))
+    for extent in input.shape:
+        print(extent)
+    for value in input.values:
+        print(__float_bits(value) if bits else int(value * 16384.0))
+
+
+def _run(args: list[str]) -> None:
+    at: int = len(args) - 3
+    mode: str = args[at]
+    if mode == "check":
+        _stress(int(args[at + 1]))
+        return
+    if mode == "owned":
+        _owned_stress(int(args[at + 1]))
+        return
+    if mode == "reject":
+        _rejection_stress(int(args[at + 1]))
+        return
+    bits: bool = mode == "bits"
+    divisor: float = 129.0 if bits else 128.0
+    left: ArrayF64 = _array(args[at + 1], 19, divisor)
+    right: ArrayF64 = _array(args[at + 2], 31, divisor)
+    try:
+        result: ArrayF64 = matmul_array_f64(left, right)
+        _show(result, bits)
+    except ValueError:
+        print("rejected")
+
+
+_run(sys.argv)

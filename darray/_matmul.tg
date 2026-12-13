@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._dense import ArrayF64, _check, _shape_size
+from ._matrix import _gemm_f64
+
+
+class MatmulWorkspaceF64:
+    """Reusable panel, batch indices and alias-safe result staging."""
+
+    _panel: list[float]
+    _output: list[float]
+    _shape: list[int]
+    _indices: list[int]
+
+    def __init__(self) -> None:
+        self._panel = []
+        self._output = []
+        self._shape = []
+        self._indices = []
+
+
+def _batch_extent(shape: list[int], index: int) -> int:
+    if index < 0:
+        return 1
+    return shape[index]
+
+
+_MATMUL_SCALAR: int = -1
+_MATMUL_CORE: int = -2
+_MATMUL_BATCH: int = -3
+_MATMUL_BUDGET: int = -4
+
+
+
+def _product_shape(left: list[int], right: list[int], shape: list[int]) -> int:
+    a: int = len(left)
+    b: int = len(right)
+    if a == 0 or b == 0:
+        return _MATMUL_SCALAR
+    if left[a - 1] != right[max(0, b - 2)]:
+        return _MATMUL_CORE
+    left_batch: int = max(0, a - 2)
+    right_batch: int = max(0, b - 2)
+    rank: int = max(left_batch, right_batch)
+    shape.resize(rank + int(a > 1) + int(b > 1))
+    for axis in range(rank):
+        m: int = _batch_extent(left, axis + left_batch - rank)
+        n: int = _batch_extent(right, axis + right_batch - rank)
+        if m == 1:
+            shape[axis] = n
+        elif n == 1 or m == n:
+            shape[axis] = m
+        else:
+            return _MATMUL_BATCH
+    if a > 1:
+        shape[rank] = left[a - 2]
+    if b > 1:
+        shape[len(shape) - 1] = right[b - 1]
+
+    try:
+        return _shape_size(shape)
+    except ValueError:
+        return _MATMUL_BUDGET
+
+
+def _shape_error(issue: int) -> ArrayF64:
+    if issue == _MATMUL_SCALAR:
+        raise ValueError("matrix multiplication requires at least one dimension per input")
+    if issue == _MATMUL_CORE:
+        raise ValueError("matrix multiplication dimensions differ")
+    if issue == _MATMUL_BATCH:
+        raise ValueError("incompatible matrix batch dimensions")
+    raise ValueError("matrix product exceeds the array element budget")
+
+
+def _batch_steps(shape: list[int], indices: list[int], start: int, rank: int,
+                 source_rank: int, block: int) -> None:
+    leading: int = rank - source_rank
+    for axis in range(leading):
+        indices[start + axis] = 0
+    stride: int = block
+    for axis in range(source_rank - 1, -1, -1):
+        extent: int = shape[axis]
+        indices[start + leading + axis] = stride if extent > 1 else 0
+        stride *= extent
+
+
+def _batch_product(left: ArrayF64, right: ArrayF64, out: list[float], panel: list[float],
+                   shape: list[int], indices: list[int]) -> None:
+    if len(out) == 0:
+        return
+    a: int = len(left.shape)
+    b: int = len(right.shape)
+    depth: int = left.shape[a - 1]
+    if depth == 0:
+        return
+    rows: int = left.shape[a - 2] if a > 1 else 1
+    cols: int = right.shape[b - 1] if b > 1 else 1
+    left_block: int = rows * depth
+    right_block: int = depth * cols
+    if len(right.values) == right_block and len(left.values) // depth == len(out) // cols:
+        # Each left row occurs once and every output row uses the same RHS.
+        _gemm_f64(left.values, right.values, out, panel, 0, 0, 0, len(out) // cols, depth, cols)
+        return
+    left_batch: int = max(0, a - 2)
+    right_batch: int = max(0, b - 2)
+    rank: int = max(left_batch, right_batch)
+    # One reused buffer holds the left strides, right strides and counters.
+    counters: int = 2 * rank
+    indices.resize(3 * rank)
+    _batch_steps(left.shape, indices, 0, rank, left_batch, left_block)
+    _batch_steps(right.shape, indices, rank, rank, right_batch, right_block)
+    for axis in range(rank):
+        indices[counters + axis] = 0
+    left_at: int = 0
+    right_at: int = 0
+    for at in range(0, len(out), rows * cols):
+        _gemm_f64(left.values, right.values, out, panel,
+                  left_at, right_at, at, rows, depth, cols)
+        for axis in range(rank - 1, -1, -1):
+            count_at: int = counters + axis
+            indices[count_at] += 1
+            a_step: int = indices[axis]
+            b_step: int = indices[rank + axis]
+            left_at += a_step
+            right_at += b_step
+            if indices[count_at] < shape[axis]:
+                break
+            indices[count_at] = 0
+            left_at -= a_step * shape[axis]
+            right_at -= b_step * shape[axis]
+
+
+def matmul_array_f64(left: ArrayF64, right: ArrayF64) -> ArrayF64:
+    """Multiply dense float64 vectors, matrices or broadcast stacks.
+
+    The final two axes are matrix axes. A left vector acts as a row and a
+    right vector acts as a column. Those introduced axes are removed from
+    the result. Two vectors return a scalar array with shape [].
+    """
+    _check(left)
+    _check(right)
+    shape: list[int] = []
+    issue: int = _product_shape(left.shape, right.shape, shape)
+    if issue < 0:
+        del shape
+        return _shape_error(issue)
+    result: ArrayF64 = ArrayF64(shape)
+    panel: list[float] = []
+    indices: list[int] = []
+    _batch_product(left, right, result.values, panel, shape, indices)
+    return result
+
+
+def matmul_array_f64_into(left: ArrayF64, right: ArrayF64, result: ArrayF64,
+                          work: MatmulWorkspaceF64) -> None:
+    """Write the product to the exact result shape, including input aliases.
+
+    The workspace retains staging storage and may be reused sequentially.
+    Invalid shapes and storage are rejected before changing the result.
+    """
+    _check(left)
+    _check(right)
+    _check(result)
+    shape: list[int] = work._shape
+    count: int = _product_shape(left.shape, right.shape, shape)
+    if count < 0:
+        _shape_error(count)
+        return
+    if len(result.shape) != len(shape) or len(result.values) != count:
+        raise ValueError("output shape does not match matrix product")
+    for axis in range(len(shape)):
+        if result.shape[axis] != shape[axis]:
+            raise ValueError("output shape does not match matrix product")
+    work._output.resize(count)
+    for index in range(count):
+        work._output[index] = 0.0
+    _batch_product(left, right, work._output, work._panel, shape, work._indices)
+    result.values.copy_from(work._output, 0, 0, count)

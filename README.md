@@ -52,6 +52,18 @@ directory containing the executable and its bundled `rt/`. The output is
 - `matmul_f64(left, right)` returns an independently owned matrix product.
   `transpose_f64(source)` returns an independently owned transpose.
   `dot_f64(left, right)` accepts two float64 lists of equal length.
+- `matmul_array_f64(left, right)` multiplies dense float64 vectors, matrices
+  and stacks using row-major storage. The final two axes are matrix axes and
+  leading axes broadcast from the right. A left vector acts as a row, and a
+  right vector acts as a column. The introduced axes are removed from the
+  result. Two vectors produce a scalar array with shape `[]`. A zero inner
+  extent produces positive zeros. Scalar input, incompatible dimensions and
+  invalid input storage raise `ValueError`.
+- `matmul_array_f64_into(left, right, result, work)` requires the exact output
+  shape and supports input aliases. `MatmulWorkspaceF64()` retains the output
+  staging buffer, batch indices and a right panel of up to 32 KiB. Reuse a
+  workspace sequentially and give overlapping calls separate workspaces.
+  Output values retain the matrix kernel's increasing inner-axis order.
 - `histogram_u8(data, width, height, stride)` returns 256 integer counts for
   a strided two-dimensional byte array. The input must contain every padded
   row. Counts exclude padding. `histogram_rank_u8(counts, rank)` selects the

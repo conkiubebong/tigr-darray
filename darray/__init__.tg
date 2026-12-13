@@ -2,3 +2,4 @@
 from ._dense import ArrayF64, add_f64, add_f64_into, array_f64, sum_f64
 from ._histogram import histogram_rank_u8, histogram_u8
 from ._matrix import MatrixF64, dot_f64, matmul_f64, matrix_f64, transpose_f64
+from ._matmul import MatmulWorkspaceF64, matmul_array_f64, matmul_array_f64_into

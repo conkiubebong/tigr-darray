@@ -80,9 +80,14 @@ def dot_f64(left: list[float], right: list[float]) -> float:
     return total
 
 
-def _pack_panel(right: MatrixF64, scratch: list[float], col: int, inner: int, width: int, depth: int) -> None:
+def _panel_size(inner: int, cols: int) -> int:
+    return min(inner, _PANEL_ROWS) * min(cols, _PANEL_COLS)
+
+
+def _pack_panel(right: list[float], scratch: list[float], source: int, stride: int,
+                width: int, depth: int) -> None:
     for k in range(depth):
-        scratch.copy_from(right.values, (inner + k) * right.cols + col, k * width, width)
+        scratch.copy_from(right, source + k * stride, k * width, width)
 
 
 def _multiply_row(left: list[float], out: list[float], panel: list[float], a: int, c: int,
@@ -154,6 +159,59 @@ def _multiply_rows(left: list[float], out: list[float], panel: list[float], a: i
         out[next_c + col] = tail1
 
 
+def _gemv_f64(left: list[float], right: list[float], out: list[float],
+              a: int, b: int, c: int, rows: int, depth: int) -> None:
+    end: int = rows & -4
+    for row in range(0, end, 4):
+        a0: i64 = i64(a + row * depth)
+        a1: i64 = a0.wrapping_add(i64(depth))
+        a2: i64 = a1.wrapping_add(i64(depth))
+        a3: i64 = a2.wrapping_add(i64(depth))
+        sum0: float = 0.0
+        sum1: float = 0.0
+        sum2: float = 0.0
+        sum3: float = 0.0
+        base: i64 = i64(b)
+        for k in range(depth):
+            offset: i64 = i64(k)
+            value: float = right[int(base.wrapping_add(offset))]
+            sum0 += left[int(a0.wrapping_add(offset))] * value
+            sum1 += left[int(a1.wrapping_add(offset))] * value
+            sum2 += left[int(a2.wrapping_add(offset))] * value
+            sum3 += left[int(a3.wrapping_add(offset))] * value
+        out[c + row] = sum0
+        out[c + row + 1] = sum1
+        out[c + row + 2] = sum2
+        out[c + row + 3] = sum3
+    for row in range(end, rows):
+        start: int = a + row * depth
+        sum: float = 0.0
+        for k in range(depth):
+            sum += left[start + k] * right[b + k]
+        out[c + row] = sum
+
+
+def _gemm_f64(left: list[float], right: list[float], out: list[float], panel: list[float],
+              a: int, b: int, c: int, rows: int, inner_size: int, cols: int) -> None:
+    # The caller has validated the spans and zeroed the output.
+    if cols == 1:
+        _gemv_f64(left, right, out, a, b, c, rows, inner_size)
+        return
+    panel.resize(_panel_size(inner_size, cols))
+    paired_rows: int = rows & -2
+    for col in range(0, cols, _PANEL_COLS):
+        width: int = min(_PANEL_COLS, cols - col)
+        for inner in range(0, inner_size, _PANEL_ROWS):
+            depth: int = min(_PANEL_ROWS, inner_size - inner)
+            _pack_panel(right, panel, b + inner * cols + col, cols, width, depth)
+            for row in range(0, paired_rows, 2):
+                _multiply_rows(left, out, panel, a + row * inner_size + inner,
+                               c + row * cols + col, inner_size, cols, width, depth)
+            if paired_rows < rows:
+                _multiply_row(left, out, panel, a + paired_rows * inner_size + inner,
+                              c + paired_rows * cols + col, width, depth)
+
+
 def matmul_f64(left: MatrixF64, right: MatrixF64) -> MatrixF64:
     """Multiply compatible matrices with a reusable cache-sized right panel.
 
@@ -168,17 +226,6 @@ def matmul_f64(left: MatrixF64, right: MatrixF64) -> MatrixF64:
     if left.rows == 0 or right.cols == 0 or left.cols == 0:
         return result
     panel: list[float] = []
-    panel.resize(min(left.cols, _PANEL_ROWS) * min(right.cols, _PANEL_COLS))
-    paired_rows: int = left.rows & -2
-    for col in range(0, right.cols, _PANEL_COLS):
-        width: int = min(_PANEL_COLS, right.cols - col)
-        for inner in range(0, left.cols, _PANEL_ROWS):
-            depth: int = min(_PANEL_ROWS, left.cols - inner)
-            _pack_panel(right, panel, col, inner, width, depth)
-            for row in range(0, paired_rows, 2):
-                _multiply_rows(left.values, result.values, panel, row * left.cols + inner,
-                               row * right.cols + col, left.cols, right.cols, width, depth)
-            if paired_rows < left.rows:
-                _multiply_row(left.values, result.values, panel, paired_rows * left.cols + inner,
-                              paired_rows * right.cols + col, width, depth)
+    _gemm_f64(left.values, right.values, result.values, panel,
+              0, 0, 0, left.rows, left.cols, right.cols)
     return result

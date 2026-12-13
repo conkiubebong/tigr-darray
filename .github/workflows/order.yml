@@ -1,4 +1,4 @@
-name: Packaged DArray ordering and FFT
+name: Packaged DArray numerical checks
 
 on:
   push:
@@ -61,14 +61,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
-          Copy-Item tests/order_driver.tg, tests/fft_driver.tg $consumer
+          Copy-Item tests/order_driver.tg, tests/fft_driver.tg, tests/matrix_driver.tg, tests/matmul_driver.tg $consumer
           Push-Location $consumer
           try {
             foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
-              foreach ($check in @('order', 'fft')) {
+              foreach ($check in @('order', 'fft', 'matrix', 'matmul')) {
                 $name = "$check-$target"
                 if ($target -eq 'windows-x64') { $name += '.exe' }
-                & $compiler build "${check}_driver.tg" --path $stdlib --release --strict --target $target -o (Join-Path $bundle $name)
+                $flags = @()
+                if ($target -eq 'windows-x64' -and $check -eq 'matmul') { $flags += '--mem-stats' }
+                & $compiler build "${check}_driver.tg" --path $stdlib --release --strict --target $target @flags -o (Join-Path $bundle $name)
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               }
             }
@@ -130,10 +132,16 @@ jobs:
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then suffix='.exe'; fi
           order="bundle/order-$DRIVER_TARGET$suffix"
           fft="bundle/fft-$DRIVER_TARGET$suffix"
-          chmod +x "$order" "$fft"
+          matrix="bundle/matrix-$DRIVER_TARGET$suffix"
+          matmul="bundle/matmul-$DRIVER_TARGET$suffix"
+          chmod +x "$order" "$fft" "$matrix" "$matmul"
           python -m pip install --only-binary=:all: numpy==2.5.5
           python -B tests/check_order.py "$order"
           python -B tests/check_fft.py "$fft"
+          python -B tests/check_matrix.py "$matrix"
+          flags=()
+          if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--memory); fi
+          python -B tests/check_matmul.py "$matmul" "${flags[@]}"
 
   release:
     needs: smoke
