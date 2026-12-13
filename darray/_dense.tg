@@ -121,11 +121,15 @@ def _fill_broadcast_sum(result: ArrayF64, left: ArrayF64, right: ArrayF64) -> No
             right_at -= b[axis] * extent
 
 
+def _add_values(left: list[float], right: list[float], output: list[float]) -> None:
+    for i in range(len(output)):
+        output[i] = left[i] + right[i]
+
+
 def _add_into(left: ArrayF64, right: ArrayF64, result: ArrayF64) -> None:
     count: int = len(result.values)
     if len(left.values) == count and len(right.values) == count:
-        for i in range(count):
-            result.values[i] = left.values[i] + right.values[i]
+        _add_values(left.values, right.values, result.values)
     elif count > 0:
         _fill_broadcast_sum(result, left, right)
 
