@@ -1,4 +1,4 @@
-name: Packaged DArray ordering
+name: Packaged DArray ordering and FFT
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 9e008b97c989b472852cf2f4f4f741457bd116af
+  TIGR_REVISION: c791860144c0c83062117c0988ad66ae15a694ad
 
 jobs:
   build:
@@ -61,14 +61,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
-          Copy-Item tests/order_driver.tg $consumer
+          Copy-Item tests/order_driver.tg, tests/fft_driver.tg $consumer
           Push-Location $consumer
           try {
             foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
-              $name = "order-$target"
-              if ($target -eq 'windows-x64') { $name += '.exe' }
-              & $compiler build order_driver.tg --path $stdlib --release --strict --target $target -o (Join-Path $bundle $name)
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              foreach ($check in @('order', 'fft')) {
+                $name = "$check-$target"
+                if ($target -eq 'windows-x64') { $name += '.exe' }
+                & $compiler build "${check}_driver.tg" --path $stdlib --release --strict --target $target -o (Join-Path $bundle $name)
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
             }
           } finally {
             Pop-Location
@@ -78,7 +80,7 @@ jobs:
           } | Set-Content -Encoding ascii (Join-Path $bundle 'SHA256SUMS')
       - uses: actions/upload-artifact@v4
         with:
-          name: darray-source-and-order-drivers
+          name: darray-source-and-test-drivers
           path: ${{ runner.temp }}/bundle
           if-no-files-found: error
 
@@ -90,13 +92,13 @@ jobs:
       matrix:
         include:
           - runner: windows-2025
-            binary: order-windows-x64.exe
+            target: windows-x64
           - runner: ubuntu-24.04
-            binary: order-linux-x64
+            target: linux-x64
           - runner: macos-15-intel
-            binary: order-macos-x64
+            target: macos-x64
           - runner: macos-15
-            binary: order-macos-arm64
+            target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -104,7 +106,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: darray-source-and-order-drivers
+          name: darray-source-and-test-drivers
           path: bundle
       - uses: actions/setup-python@v5
         with:
@@ -112,7 +114,7 @@ jobs:
       - name: Verify checksums and test the packaged module
         shell: bash
         env:
-          ORDER_DRIVER: ${{ matrix.binary }}
+          DRIVER_TARGET: ${{ matrix.target }}
         run: |
           python - <<'PY'
           import hashlib
@@ -124,9 +126,14 @@ jobs:
               if hashlib.sha256((bundle / name).read_bytes()).hexdigest() != digest:
                   raise SystemExit(f"Checksum mismatch for {name}")
           PY
-          chmod +x "bundle/$ORDER_DRIVER"
+          suffix=''
+          if [[ "$DRIVER_TARGET" == windows-x64 ]]; then suffix='.exe'; fi
+          order="bundle/order-$DRIVER_TARGET$suffix"
+          fft="bundle/fft-$DRIVER_TARGET$suffix"
+          chmod +x "$order" "$fft"
           python -m pip install --only-binary=:all: numpy==2.5.5
-          python -B tests/check_order.py "bundle/$ORDER_DRIVER"
+          python -B tests/check_order.py "$order"
+          python -B tests/check_fft.py "$fft"
 
   release:
     needs: smoke

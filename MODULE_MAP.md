@@ -5,7 +5,8 @@
 | `darray/__init__.tg` | Public entry point |
 | `darray/view.tg` | Public shared float64 views, indexing, broadcasting and dense copies |
 | `darray/fft.tg` | Public one-dimensional complex and real transforms, plans and workspaces |
-| `darray/_fft_kernel.tg` | Twiddle and chirp generation, radix butterflies and convolution passes |
+| `darray/_fft_kernel.tg` | Twiddle and chirp generation, radix-2/radix-4 butterflies and convolution passes |
+| `darray/_fft_mixed.tg` | Mixed-base indexing and radix-2, radix-3, radix-5 and radix-7 transforms |
 | `darray/order.tg` | Public dense float64 sort, integer permutations, and insertion indices |
 | `darray/_order_kernel.tg` | Float64 key order, stable radix and short-lane permutations, scratch reuse |
 | `darray/_search_kernel.tg` | Direct float64 insertion search, interleaved probes and ordered traversals |

@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._fft_kernel import _HALF_PI, _negative_root
+
+
+def _mixed_length(n: int) -> bool:
+    if n < 12 or (n & (n - 1)) == 0:
+        return False
+    remaining: int = n
+    radices: list[int] = [2, 3, 5, 7]
+    for radix in radices:
+        while remaining % radix == 0:
+            remaining //= radix
+    return remaining == 1
+
+
+def _mixed_tables(n: int, factors: list[int], order: list[int], roots: list[float]) -> None:
+    remaining: int = n
+    radices: list[int] = [2, 3, 5, 7]
+    for radix in radices:
+        while remaining % radix == 0:
+            factors.append(radix)
+            remaining //= radix
+    order.resize(n)
+    # Expand the mixed-base permutation a digit at a time. Each new
+    # digit contributes a fixed offset to the prefix already in order.
+    weight: int = 2 * n
+    filled: int = 1
+    for factor in factors:
+        weight //= factor
+        for digit in range(1, factor):
+            offset: int = digit * weight
+            base: int = digit * filled
+            for lane in range(filled):
+                order[base + lane] = order[lane] + offset
+        filled *= factor
+    roots.resize(2 * n)
+    scale: float = _HALF_PI / float(n)
+    for k in range(n):
+        _negative_root(roots, 2 * k, k, n, scale)
+
+
+def _radix2_head(data: list[float], limit: int) -> None:
+    for at in range(0, limit, 4):
+        ar: float = data[at]
+        ai: float = data[at + 1]
+        br: float = data[at + 2]
+        bi: float = data[at + 3]
+        data[at] = ar + br
+        data[at + 1] = ai + bi
+        data[at + 2] = ar - br
+        data[at + 3] = ai - bi
+
+
+def _radix2(data: list[float], roots: list[float], limit: int, width: int, step: int) -> None:
+    block: int = 0
+    while block < limit:
+        end: int = block + width
+        index: int = block
+        phase: int = 0
+        while index < end:
+            other: int = index + width
+            ar: float = data[index]
+            ai: float = data[index + 1]
+            br: float = data[other]
+            bi: float = data[other + 1]
+            wr: float = roots[phase]
+            wi: float = roots[phase + 1]
+            dr: float = br * wr - bi * wi
+            di: float = br * wi + bi * wr
+            data[index] = ar + dr
+            data[index + 1] = ai + di
+            data[other] = ar - dr
+            data[other + 1] = ai - di
+            phase += step
+            index += 2
+        block += 2 * width
+
+
+def _radix3(data: list[float], roots: list[float], limit: int, width: int, step: int) -> None:
+    block: int = 0
+    while block < limit:
+        end: int = block + width
+        index: int = block
+        phase: int = 0
+        while index < end:
+            second: int = index + width
+            third: int = second + width
+            ar: float = data[index]
+            ai: float = data[index + 1]
+            br: float = data[second]
+            bi: float = data[second + 1]
+            cr: float = data[third]
+            ci: float = data[third + 1]
+            wr: float = roots[phase]
+            wi: float = roots[phase + 1]
+            vr: float = roots[phase * 2]
+            vi: float = roots[phase * 2 + 1]
+            b_r: float = br * wr - bi * wi
+            b_i: float = br * wi + bi * wr
+            c_r: float = cr * vr - ci * vi
+            c_i: float = cr * vi + ci * vr
+            sum_r: float = b_r + c_r
+            sum_i: float = b_i + c_i
+            mid_r: float = ar - 0.5 * sum_r
+            mid_i: float = ai - 0.5 * sum_i
+            turn_r: float = (b_i - c_i) * 0.8660254037844386
+            turn_i: float = (c_r - b_r) * 0.8660254037844386
+            data[index] = ar + sum_r
+            data[index + 1] = ai + sum_i
+            data[second] = mid_r + turn_r
+            data[second + 1] = mid_i + turn_i
+            data[third] = mid_r - turn_r
+            data[third + 1] = mid_i - turn_i
+            index += 2
+            phase += step
+        block += 3 * width
+
+
+def _radix_odd(data: list[float], roots: list[float], limit: int,
+               width: int, step: int, radix: int) -> None:
+    # The final words of the workspace hold the weighted inputs to one
+    # butterfly. Pairing q with radix-q shares work between output bins.
+    root_step: int = limit // radix
+    half: int = radix // 2
+    block: int = 0
+    while block < limit:
+        end: int = block + width
+        index: int = block
+        phase: int = 0
+        while index < end:
+            base_r: float = data[index]
+            base_i: float = data[index + 1]
+            dc_r: float = base_r
+            dc_i: float = base_i
+            for q in range(1, radix):
+                source: int = index + q * width
+                angle: int = q * phase
+                yr: float = data[source]
+                yi: float = data[source + 1]
+                wr: float = roots[angle]
+                wi: float = roots[angle + 1]
+                tmp_r: float = yr * wr - yi * wi
+                tmp_i: float = yr * wi + yi * wr
+                data[limit + 2 * q] = tmp_r
+                data[limit + 2 * q + 1] = tmp_i
+                dc_r += tmp_r
+                dc_i += tmp_i
+            data[index] = dc_r
+            data[index + 1] = dc_i
+            for k in range(1, half + 1):
+                even_r: float = base_r
+                even_i: float = base_i
+                odd_r: float = 0.0
+                odd_i: float = 0.0
+                frequency: int = k * root_step
+                angle2: int = frequency
+                for q2 in range(1, half + 1):
+                    left: int = limit + 2 * q2
+                    right: int = limit + 2 * (radix - q2)
+                    cosine: float = roots[angle2]
+                    sine: float = roots[angle2 + 1]
+                    lr: float = data[left]
+                    li: float = data[left + 1]
+                    rr: float = data[right]
+                    ri: float = data[right + 1]
+                    even_r += (lr + rr) * cosine
+                    even_i += (li + ri) * cosine
+                    odd_r -= (li - ri) * sine
+                    odd_i += (lr - rr) * sine
+                    angle2 += frequency
+                    if angle2 >= limit:
+                        angle2 -= limit
+                positive: int = index + k * width
+                negative: int = index + (radix - k) * width
+                data[positive] = even_r + odd_r
+                data[positive + 1] = even_i + odd_i
+                data[negative] = even_r - odd_r
+                data[negative + 1] = even_i - odd_i
+            index += 2
+            phase += step
+        block += radix * width
+
+
+def _mixed_execute(data: list[float], samples: list[float], out: list[float],
+                   roots: list[float], factors: list[int], order: list[int],
+                   scale: float, sign: float) -> None:
+    limit: int = 2 * len(order)
+    count: int = min(limit, len(samples))
+    # All inputs are staged before writing out, including when out aliases samples.
+    for k in range(len(order)):
+        src: int = order[k]
+        at: int = 2 * k
+        if src < count:
+            data[at] = samples[src]
+            data[at + 1] = samples[src + 1] * sign
+        else:
+            data[at] = 0.0
+            data[at + 1] = 0.0
+    width: int = 2
+    for radix in factors:
+        step: int = 2 * (limit // (radix * width))
+        if radix == 2:
+            if width == 2:
+                _radix2_head(data, limit)
+            else:
+                _radix2(data, roots, limit, width, step)
+        elif radix == 3:
+            _radix3(data, roots, limit, width, step)
+        else:
+            _radix_odd(data, roots, limit, width, step, radix)
+        width *= radix
+    imag_scale: float = scale * sign
+    for index in range(0, limit, 2):
+        out[index] = data[index] * scale
+        out[index + 1] = data[index + 1] * imag_scale

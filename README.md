@@ -194,8 +194,11 @@ print(int(out[0]))
   Invalid lengths, unpaired complex input, unknown normalization and
   mismatched buffer sizes raise `ValueError`.
 
-The current entry points operate on lists along one axis. The real
-transforms use the complex kernel with Hermitian symmetry.
+The entry points operate on lists along one axis. Lengths of at least 12
+with factors drawn from 2, 3, 5 and 7 use a mixed-radix transform when
+the length is not a power of two. Powers of two use the radix-2/radix-4
+kernel. The remaining lengths use Bluestein convolution. Real transforms
+use the complex kernel with Hermitian symmetry.
 [NumPy DFT definitions](https://numpy.org/doc/2.3/reference/routines.fft.html)
 
 ## Tests

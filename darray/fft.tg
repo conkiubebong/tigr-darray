@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._fft_kernel import _chirps, _forward_dif, _inverse_dit, _twiddles
+from ._fft_mixed import _mixed_execute, _mixed_length, _mixed_tables
 
 
 _FFT_LIMIT: int = 1048576
 
 
-def _fft_span(n: int) -> int:
+def _workspace_span(n: int) -> int:
     if n < 1 or n > _FFT_LIMIT:
         raise ValueError("FFT length must be between 1 and 1048576")
     if (n & (n - 1)) == 0:
         return n
+    if _mixed_length(n):
+        return n + 7
     span: int = 1
     while span < 2 * n - 1:
         span *= 2
@@ -40,7 +43,7 @@ class FftWorkspaceF64:
     _data: list[float]
 
     def __init__(self, n: int) -> None:
-        span: int = _fft_span(n)
+        span: int = _workspace_span(n)
         self._data = []
         self._data.resize(2 * span)
 
@@ -115,13 +118,20 @@ class FftPlanF64:
     _table: list[float]
     _chirp: list[float]
     _kernel: list[float]
+    _factors: list[int]
+    _order: list[int]
 
     def __init__(self, n: int) -> None:
-        self._span = _fft_span(n)
+        self._span = _workspace_span(n)
         self._n = n
         self._table = []
         self._chirp = []
         self._kernel = []
+        self._factors = []
+        self._order = []
+        if _mixed_length(n):
+            _mixed_tables(n, self._factors, self._order, self._table)
+            return
         _twiddles(self._table, self._span)
         if self._span != n:
             _chirps(self._chirp, self._kernel, n, self._span)
@@ -144,7 +154,10 @@ class FftPlanF64:
             raise ValueError("FFT workspace has the wrong length")
         scale: float = _norm_scale(self._n, inverse, norm)
         negative: float = -1.0 if inverse else 1.0
-        if self._span == self._n:
+        if len(self._factors) != 0:
+            _mixed_execute(workspace._data, samples, out, self._table, self._factors,
+                           self._order, scale, negative)
+        elif self._span == self._n:
             _load_power_two(workspace._data, samples, self._n, negative)
             _forward_dif(workspace._data, self._table, self._span)
             _store_power_two(workspace._data, out, self._n, scale, scale * negative)
@@ -182,7 +195,7 @@ def ifft_f64(samples: list[float], n: int = -1, norm: str = "backward") -> list[
 def rfft_f64(samples: list[float], n: int = -1, norm: str = "backward") -> list[float]:
     """Transform real samples and return the nonnegative-frequency pairs."""
     length: int = len(samples) if n == -1 else n
-    _fft_span(length)
+    _workspace_span(length)
     count: int = min(length, len(samples))
     pairs: list[float] = []
     pairs.resize(2 * count)
@@ -199,7 +212,7 @@ def irfft_f64(spectrum: list[float], n: int = -1, norm: str = "backward") -> lis
         raise ValueError("FFT expects interleaved complex pairs")
     bins: int = len(spectrum) // 2
     length: int = 2 * (bins - 1) if n == -1 else n
-    _fft_span(length)
+    _workspace_span(length)
     pairs: list[float] = []
     pairs.resize(2 * length)
     if bins != 0:

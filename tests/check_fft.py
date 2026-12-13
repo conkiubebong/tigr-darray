@@ -47,12 +47,15 @@ def verify(driver, mem_driver=None):
     for n in (1, 2, 3, 4, 5, 7, 8, 9, 16, 24, 31, 32, 127, 256, 257, 1009, 2048, 4093):
         cases.append(("fft", n, -1, "backward", n))
         cases.append(("ifft", n, -1, "forward", n))
+    for n in (12, 14, 15, 21, 25, 27, 35, 49, 63, 175, 243, 625, 768, 1008, 1536, 4095, 4096, 6561):
+        for mode in ("fft", "ifft"):
+            cases.append((mode, n, -1, "backward", n))
     for norm in ("backward", "forward", "ortho"):
         for mode in ("fft", "ifft", "rfft", "irfft"):
-            for size, n in ((0, 7), (3, 6), (9, 4), (8, 7), (19, 19)):
+            for size, n in ((0, 7), (0, 35), (3, 6), (9, 4), (8, 7), (19, 19), (33, 35), (49, 45)):
                 cases.append((mode, size, n, norm, 107))
         cases.extend((("rfft", 23, -1, norm, 41), ("irfft", 11, -1, norm, 41)))
-        cases.extend(("alias", n, -1, norm, 98) for n in (1, 32, 37))
+        cases.extend(("alias", n, -1, norm, 98) for n in (1, 32, 35, 37, 1008))
     for case in cases:
         compare(driver, *case)
     assert execute(driver, "errors", 0, 0, "backward", 0).stdout.strip() == "6"
@@ -60,7 +63,7 @@ def verify(driver, mem_driver=None):
     print(f"PASS {len(cases) - empty_cases} NumPy FFT cases, {empty_cases} exact zero-padding cases, "
           "alias reuse and six pre-write rejection checks")
     if mem_driver is not None:
-        for n in (64, 67):
+        for n in (64, 67, 1008):
             stats = []
             for rounds in (0, 10, 1000):
                 run = execute(mem_driver, "repeat", n, rounds, "backward", 0)
