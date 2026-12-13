@@ -138,6 +138,10 @@ def _main(args: list[str]) -> None:
     else:
         ordered: ArrayF64 = sort_f64(source, axis, flatten)
         _float_output(ordered)
+    if mode != "inplace":
+        start: int = first + 2 + len(source.shape)
+        for i in range(len(source.values)):
+            assert __float_bits(source.values[i]) == int(args[start + i])
 
 
 _main(sys.argv)

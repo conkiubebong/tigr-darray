@@ -2,7 +2,8 @@
 """Stable float64 sorting and insertion indices for dense arrays."""
 
 from ._dense import ArrayF64, _check, _shape_size
-from ._order_kernel import SortWorkspaceF64, _lane_order, _order_key
+from ._order_kernel import SortWorkspaceF64, _lane_order, _INFINITY, _MAGNITUDE
+from ._order_kernel import _ORDER_SECOND, _ORDER_FORWARD, _ORDER_REVERSE
 
 
 class ArrayI64:
@@ -31,6 +32,8 @@ def _order_axis(axis: int, rank: int) -> int:
 
 def _write_values(data: list[float], out: list[float], row: list[float],
                   order: list[int], base: int, inner: int, width: int) -> None:
+    if len(row) < width:
+        row.resize(width)
     for i in range(width):
         row[i] = data[base + order[i] * inner]
     if inner == 1:
@@ -38,6 +41,31 @@ def _write_values(data: list[float], out: list[float], row: list[float],
     else:
         for i in range(width):
             out[base + i * inner] = row[i]
+
+
+def _write_forward(data: list[float], out: list[float], base: int,
+                   inner: int, width: int) -> None:
+    if inner == 1:
+        out.copy_from(data, base, base, width)
+    else:
+        for j in range(width):
+            at: int = base + j * inner
+            out[at] = data[at]
+
+
+def _write_reverse(data: list[float], out: list[float], row: list[float],
+                   base: int, inner: int, width: int) -> None:
+    if len(row) < width:
+        row.resize(width)
+    at: int = base + (width - 1) * inner
+    for j in range(width):
+        row[j] = data[at]
+        at -= inner
+    if inner == 1:
+        out.copy_from(row, 0, base, width)
+    else:
+        for j in range(width):
+            out[base + j * inner] = row[j]
 
 
 def _write_order(out: list[int], order: list[int], base: int, inner: int, width: int) -> None:
@@ -54,14 +82,17 @@ def _sort_lanes(source: ArrayF64, destination: ArrayF64, work: SortWorkspaceF64,
         destination.values.copy_from(source.values)
         return
     row: list[float] = work._row
-    if len(row) < width:
-        row.resize(width)
     block: int = width * inner
     data: list[float] = source.values
     out: list[float] = destination.values
     for start in range(0, len(data), block):
         for base in range(start, start + inner):
-            if _lane_order(data, base, inner, width, work):
+            direction: int = _lane_order(data, base, inner, width, work)
+            if direction == _ORDER_FORWARD:
+                _write_forward(data, out, base, inner, width)
+            elif direction == _ORDER_REVERSE:
+                _write_reverse(data, out, row, base, inner, width)
+            elif direction == _ORDER_SECOND:
                 _write_values(data, out, row, work._second, base, inner, width)
             else:
                 _write_values(data, out, row, work._first, base, inner, width)
@@ -96,6 +127,8 @@ def sort_f64_into(source: ArrayF64, destination: ArrayF64, work: SortWorkspaceF6
 def sort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False) -> ArrayF64:
     """Return a stable ascending copy along an axis or in flattened row-major order."""
     _check(source)
+    if not flatten:
+        _order_axis(axis, len(source.shape))
     flat_shape: list[int] = [len(source.values)]
     result: ArrayF64 = ArrayF64(flat_shape if flatten else source.shape)
     work: SortWorkspaceF64 = SortWorkspaceF64()
@@ -139,7 +172,14 @@ def argsort_f64_into(source: ArrayF64, destination: ArrayI64, work: SortWorkspac
     data: list[float] = source.values
     for start in range(0, size, block):
         for base in range(start, start + inner):
-            if _lane_order(data, base, inner, width, work):
+            direction: int = _lane_order(data, base, inner, width, work)
+            if direction == _ORDER_FORWARD:
+                for j in range(width):
+                    out[base + j * inner] = j
+            elif direction == _ORDER_REVERSE:
+                for j in range(width):
+                    out[base + j * inner] = width - 1 - j
+            elif direction == _ORDER_SECOND:
                 _write_order(out, work._second, base, inner, width)
             else:
                 _write_order(out, work._first, base, inner, width)
@@ -148,6 +188,8 @@ def argsort_f64_into(source: ArrayF64, destination: ArrayI64, work: SortWorkspac
 def argsort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False) -> ArrayI64:
     """Return indices that stably sort each float64 lane in ascending order."""
     _check(source)
+    if not flatten:
+        _order_axis(axis, max(1, len(source.shape)))
     flat_shape: list[int] = [len(source.values)]
     result: ArrayI64 = ArrayI64(flat_shape if flatten or len(source.shape) == 0 else source.shape)
     work: SortWorkspaceF64 = SortWorkspaceF64()
@@ -155,18 +197,31 @@ def argsort_f64(source: ArrayF64, axis: int = -1, flatten: bool = False) -> Arra
     return result
 
 
-def _searchsorted(values: list[float], key: int, right: bool, sorter: ArrayI64) -> int:
+def _searchsorted(values: list[float], value: float, right: bool, sorter: ArrayI64) -> int:
+    # For numeric probes, comparisons against NaNs in the sorted suffix
+    # are false. Only a left-side NaN probe needs a separate predicate.
+    nan: bool = (__float_bits(value) & _MAGNITUDE) > _INFINITY
+    size: int = len(values)
+    if nan and right:
+        return size
     lo: int = 0
-    hi: int = len(values)
+    hi: int = size
     while lo < hi:
-        mid: int = lo + (hi - lo) // 2
+        mid: int = (lo + hi) >> 1
         at: int = mid
         if sorter is not None:
             at = sorter.values[mid]
-            if at < 0 or at >= len(values):
+            if at < 0 or at >= size:
                 raise ValueError("sorter index out of range")
-        candidate: int = _order_key(values[at])
-        if candidate < key or (right and candidate == key):
+        candidate: float = values[at]
+        before: bool = False
+        if nan:
+            before = (__float_bits(candidate) & _MAGNITUDE) <= _INFINITY
+        elif right:
+            before = candidate <= value
+        else:
+            before = candidate < value
+        if before:
             lo = mid + 1
         else:
             hi = mid
@@ -194,7 +249,7 @@ def searchsorted_f64(source: ArrayF64, query: ArrayF64, side: str = "left",
     result: ArrayI64 = ArrayI64(query.shape)
     values: list[float] = source.values
     for i in range(len(query.values)):
-        result.values[i] = _searchsorted(values, _order_key(query.values[i]), right, sorter)
+        result.values[i] = _searchsorted(values, query.values[i], right, sorter)
     return result
 
 
@@ -202,4 +257,4 @@ def searchsorted_scalar_f64(source: ArrayF64, value: float, side: str = "left",
                             sorter: ArrayI64 = None) -> int:
     """Return one insertion point. A sorter supplies a permutation of the source."""
     right: bool = _check_search(source, side, sorter)
-    return _searchsorted(source.values, _order_key(value), right, sorter)
+    return _searchsorted(source.values, value, right, sorter)

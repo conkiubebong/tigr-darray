@@ -3,6 +3,10 @@
 
 _MAGNITUDE: int = 0x7FFFFFFFFFFFFFFF
 _INFINITY: int = 0x7FF0000000000000
+_ORDER_FIRST: int = 0
+_ORDER_SECOND: int = 1
+_ORDER_FORWARD: int = 2
+_ORDER_REVERSE: int = 3
 
 
 def _order_key(value: float) -> int:
@@ -12,9 +16,25 @@ def _order_key(value: float) -> int:
         return 0
     if magnitude > _INFINITY:
         return _MAGNITUDE
-    if bits < 0:
-        return bits ^ _MAGNITUDE
-    return bits
+    return bits ^ ((bits >> 63) & _MAGNITUDE)
+
+
+def _order_direction(values: list[float], base: int, stride: int, length: int) -> int:
+    previous: int = _order_key(values[base])
+    ascending: bool = True
+    descending: bool = True
+    at: int = base + stride
+    for i in range(1, length):
+        key: int = _order_key(values[at])
+        if key < previous:
+            ascending = False
+        else:
+            descending = False
+        if not ascending and not descending:
+            return _ORDER_FIRST
+        previous = key
+        at += stride
+    return _ORDER_FORWARD if ascending else _ORDER_REVERSE
 
 
 class SortWorkspaceF64:
@@ -85,41 +105,31 @@ def _radix_order(keys: list[int], first: list[int], second: list[int],
 
 
 def _lane_order(values: list[float], base: int, stride: int, length: int,
-                work: SortWorkspaceF64) -> bool:
-    """Populate one of the two index buffers. True selects the second."""
+                work: SortWorkspaceF64) -> int:
+    """Select an existing direction or populate the index buffer for a lane."""
+    direction: int = _order_direction(values, base, stride, length)
+    if direction != _ORDER_FIRST:
+        return direction
     keys: list[int] = work._keys
     order: list[int] = work._first
     if len(keys) < length:
         keys.resize(length)
         order.resize(length)
     first: int = _order_key(values[base])
-    previous: int = first
     variation: int = 0
-    ascending: bool = True
-    descending: bool = True
     at: int = base
     for i in range(length):
         key: int = _order_key(values[at])
-        if i > 0:
-            if key < previous:
-                ascending = False
-            else:
-                descending = False
         keys[i] = key
         order[i] = i
         variation |= key ^ first
-        previous = key
         at += stride
-    if ascending:
-        return False
-    if descending:
-        for i in range(length):
-            order[i] = length - 1 - i
-        return False
     if length <= 32:
         _insert_order(keys, order, length)
-        return False
+        return _ORDER_FIRST
     if len(work._second) < length:
         work._second.resize(length)
         work._counts.resize(256)
-    return _radix_order(keys, order, work._second, work._counts, length, variation)
+    if _radix_order(keys, order, work._second, work._counts, length, variation):
+        return _ORDER_SECOND
+    return _ORDER_FIRST
