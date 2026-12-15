@@ -1,5 +1,5 @@
 {
-  "name": "tigr-darray",
+  "name": "tigr_darray",
   "description": "Tigr DArray provides float64 arrays, matrix operations, byte histograms, Fourier transforms, sorting, and insertion search.",
   "imports": [
     "darray"

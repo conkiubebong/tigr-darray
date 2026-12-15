@@ -21,4 +21,4 @@ Paths are relative to this folder.
 
 The library uses the Tigr runtime. Its package has no external Tigr dependencies.
 The matrix and histogram implementations originated in
-[Tigr-DaoMaiVison](https://github.com/conkiubebong/tigr-dvision/tree/b43bb0b63b7ac779ea09e4339a19f3b4e84a2ff7a/vision/array).
+[Tigr-DaoMaiVison](https://github.com/conkiubebong/tigr_dvision/tree/b43bb0b63b7ac779ea09e4339a19f3b4e84a2ff7a/vision/array).

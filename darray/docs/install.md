@@ -3,7 +3,7 @@
 On Windows x64 and Linux x64, install from a project directory:
 
 ```
-daomai install tigr-darray
+daomai install tigr_darray
 ```
 
 To install a particular version, add it as a suffix, for example `daomai install tigr-darray-0.1.2`.

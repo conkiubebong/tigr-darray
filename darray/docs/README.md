@@ -1,4 +1,4 @@
-# tigr-darray documentation
+# tigr_darray documentation
 
 - [Install and build](install.md): installation, compiling, ownership modes.
 - [Arrays](arrays.md): `ArrayF64`, broadcasting addition, sum.

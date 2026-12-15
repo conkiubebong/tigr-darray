@@ -1,11 +1,11 @@
-# tigr-darray
+# tigr_darray
 
 Native float64 arrays for Tigr: broadcasting, matrix products, byte histograms, strided views, stable sorting, insertion search and one-dimensional Fourier transforms. It runs on the DaoMai runtime and has no dependency on Vision, DMIV, NumPy or Rust.
 
 ## Install
 
 ```
-daomai install tigr-darray
+daomai install tigr_darray
 ```
 
 Manual installation and version selection are described in [Install and build](darray/docs/install.md).
