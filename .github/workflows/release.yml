@@ -154,8 +154,41 @@ jobs:
   release:
     needs: smoke
     if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
-    uses: conkiubebong/Tigr/.github/workflows/module-release.yml@9e008b97c989b472852cf2f4f4f741457bd116af
-    with:
-      daomai-release: v0.2.6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: darray-source-and-test-drivers
+          path: bundle
+      - name: Publish the tested source ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          asset="tigr_darray-$tag.zip"
+          expected="$(jq -er --arg tag "$tag" '.versions[$tag].sha256' update.json)"
+          printf '%s  %s\n' "$expected" bundle/tigr_darray-source.zip | sha256sum -c -
+          cp bundle/tigr_darray-source.zip "$asset"
+
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            notes="$(jq -er '.description' update.json)"
+            gh release create "$tag" --draft --verify-tag --title "Tigr DArray $tag" --notes "$notes"
+          fi
+          draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"
+          if [[ "$draft" == true ]] && ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$asset"; then
+            gh release upload "$tag" "$asset"
+          fi
+          mkdir downloaded
+          gh release download "$tag" --pattern "$asset" --dir downloaded
+          printf '%s  %s\n' "$expected" "downloaded/$asset" | sha256sum -c -
+          if [[ "$draft" == true ]]; then
+            gh release edit "$tag" --draft=false --latest
+          fi
