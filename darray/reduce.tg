@@ -2,7 +2,7 @@
 """Axis reductions over float64 views."""
 
 from ._dense import ArrayF64, _check, _shape_size
-from ._reduce_kernel import _reduce_lane, _reduce_span, _sum_columns
+from ._reduce_kernel import _reduce_lane, _reduce_span, _sum_columns, _sum_rows
 from ._reduce_kernel import _SUM, _PRODUCT, _MEAN, _MINIMUM, _MAXIMUM
 
 
@@ -210,6 +210,20 @@ class ReductionPlanF64:
             for i in range(len(output)):
                 output[i] = empty
             return
+        if where is None and self._packed_width != 0 and strides == self._dense_strides:
+            width: int = self._packed_width
+            if width == 1:
+                if op == _SUM or op == _MEAN:
+                    _sum_rows(values, output, offset, self._lane_size, seed, op == _MEAN)
+                else:
+                    position: int = offset
+                    for i in range(len(output)):
+                        output[i] = _reduce_span(values, position, self._lane_size, op, seed, self._ieee_zero)
+                        position += self._lane_size
+                return
+            if op == _SUM or op == _MEAN:
+                _sum_columns(values, output, offset, width, self._lane_size, seed, op == _MEAN)
+                return
         rank: int = len(self._shape)
         coords: list[int] = work._coordinates
         if len(coords) != rank:
@@ -223,17 +237,6 @@ class ReductionPlanF64:
             where._strides_into(mask_strides)
             self._scan(values, strides, offset, output, op, seed, coords, where._values, True, mask_strides)
         else:
-            if self._packed_width != 0 and strides == self._dense_strides:
-                width: int = self._packed_width
-                if width == 1:
-                    position: int = offset
-                    for i in range(len(output)):
-                        output[i] = _reduce_span(values, position, self._lane_size, op, seed, self._ieee_zero)
-                        position += self._lane_size
-                    return
-                if op == _SUM or op == _MEAN:
-                    _sum_columns(values, output, offset, width, self._lane_size, seed, op == _MEAN)
-                    return
             for i in range(len(mask_strides)):
                 mask_strides[i] = 0
             self._scan(values, strides, offset, output, op, seed, coords, work._empty_mask, False, mask_strides)

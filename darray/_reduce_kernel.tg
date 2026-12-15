@@ -24,31 +24,21 @@ def _max_value(acc: float, value: float, ieee_zero: bool) -> float:
     return acc
 
 
-def _pairwise_sum(values: list[float], start: int, count: int) -> float:
+def _pairwise_sum(source: int, count: int) -> float:
     if count > 256:
         left: int = (count // 2) & -4
-        return _pairwise_sum(values, start, left) + _pairwise_sum(values, start + left, count - left)
-    a: float = 0.0
-    b: float = 0.0
-    c: float = 0.0
-    d: float = 0.0
-    end: int = start + (count & -4)
-    for i in range(start, end, 4):
-        a += values[i]
-        b += values[i + 1]
-        c += values[i + 2]
-        d += values[i + 3]
-    total: float = (a + b) + (c + d)
-    for i in range(end, start + count):
-        total += values[i]
-    return total
-
+        right: int = count - left
+        tail: int = source + left * 8
+        if right <= 256:
+            return mem.sum_f64_span(source, left) + mem.sum_f64_span(tail, right)
+        return _pairwise_sum(source, left) + _pairwise_sum(tail, right)
+    return mem.sum_f64_span(source, count)
 
 def _reduce_span(values: list[float], start: int, count: int, op: int, seed: float, ieee_zero: bool) -> float:
     if op == _SUM:
-        return seed + _pairwise_sum(values, start, count)
+        return seed + _pairwise_sum(mem.address_of(values) + start * 8, count)
     if op == _MEAN:
-        return _pairwise_sum(values, start, count) / float(count)
+        return _pairwise_sum(mem.address_of(values) + start * 8, count) / float(count)
     acc: float = seed
     if op == _PRODUCT:
         for i in range(start, start + count):
@@ -66,6 +56,21 @@ def _reduce_span(values: list[float], start: int, count: int, op: int, seed: flo
                 return value
             acc = _max_value(acc, value, ieee_zero)
     return acc
+
+
+def _sum_rows(values: list[float], output: list[float], offset: int, width: int,
+              seed: float, mean: bool) -> None:
+    pointer: int = mem.address_of(values) + offset * 8
+    advance: int = width * 8
+    divisor: float = float(width)
+    for row in range(len(output)):
+        total: float
+        if width <= 256:
+            total = mem.sum_f64_span(pointer, width)
+        else:
+            total = _pairwise_sum(pointer, width)
+        output[row] = total / divisor if mean else seed + total
+        pointer += advance
 
 
 def _sum_columns(values: list[float], output: list[float], offset: int, width: int,

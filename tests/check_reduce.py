@@ -54,6 +54,8 @@ def verify(driver, mem_driver):
     assert zero_modes.returncode == 0 and zero_modes.stdout.strip() == "PASS signed zero policies", zero_modes
     columns = execute(driver, 3, "columns")
     assert columns.returncode == 0 and columns.stdout.strip() == "3", columns
+    rows = execute(driver, 3, "rows")
+    assert rows.returncode == 0 and rows.stdout.strip() == "3", rows
     rng = np.random.default_rng(9892)
     cases = 0
     for shape, selections in (
@@ -101,7 +103,7 @@ def verify(driver, mem_driver):
         cases += 6
     print(f"PASS {cases} NumPy {np.__version__} reduction and rejection cases")
     if mem_driver is not None:
-        for mode in ("repeat", "invalid", "columns"):
+        for mode in ("repeat", "invalid", "columns", "rows"):
             stats = []
             for rounds in (0, 10, 1000):
                 result = execute(mem_driver, rounds, mode)
@@ -110,7 +112,7 @@ def verify(driver, mem_driver):
                 assert match, result
                 stats.append(tuple(map(int, match.groups())))
             assert stats[0][1] == stats[1][1] == stats[2][1], stats
-            if mode in ("repeat", "columns"):
+            if mode in ("repeat", "columns", "rows"):
                 assert stats[0][0] == stats[1][0] == stats[2][0], stats
             print(f"PASS {mode} allocation and live counts {stats}")
 

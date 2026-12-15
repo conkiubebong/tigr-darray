@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 947d6e1067f23464077fbef801a77f45961014f9
+  TIGR_REVISION: 872e4aa9552dce9a4d2f196bc4ef5e9cc43b171f
 
 jobs:
   build:
@@ -34,9 +34,9 @@ jobs:
           $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
           $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
           $stdlib = Join-Path $PWD 'tigr/compiler'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.12'
-          Invoke-WebRequest "$release/tigr-v0.2.12-windows-x64-embeddable.zip" -OutFile $seed
-          if ((Get-FileHash $seed).Hash -ne 'C3BBEF70C930314A986007E480C0C0C21981E488D8B96DF05B14B426358BAECC') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.14'
+          Invoke-WebRequest "$release/tigr-v0.2.14-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne '2C35531CC5B9E51E53EA383EB262901757749169A4C144C99052D52E2032201C') {
             throw 'DaoMai seed checksum mismatch'
           }
           Expand-Archive $seed $homeDir
@@ -102,7 +102,7 @@ jobs:
             target: linux-x64
           - runner: macos-15-intel
             target: macos-x64
-          - runner: macos-26
+          - runner: xcode-27
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
