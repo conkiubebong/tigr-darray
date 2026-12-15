@@ -1,17 +1,7 @@
 {
   "name": "tigr_darray",
   "description": "Tigr DArray provides float64 arrays, matrix operations, byte histograms, Fourier transforms, sorting, and insertion search.",
-  "imports": [
-    "darray"
-  ],
-  "verified_targets": [
-    "windows-x64",
-    "linux-x64",
-    "macos-x64",
-    "macos-arm64",
-    "android-arm64",
-    "android-armv7"
-  ],
+  "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-darray/releases/download/v0.1.0/tigr-darray-v0.1.0.zip",
@@ -30,7 +20,18 @@
       "sha256": "113dead19190f6f42974e26fa7f3439796418e4d8864f481b0fb798d7fd39a1c",
       "date": "2026-12-13",
       "dependencies": {}
+    },
+    "v0.2.0": {
+      "url": "https://github.com/conkiubebong/tigr_darray/releases/download/v0.2.0/tigr_darray-v0.2.0.zip",
+      "sha256": "8566eb87e69de66445b6424111efd7588e4973e7a620a95d4a4750da36f6ac1e",
+      "date": "2026-12-15",
+      "dependencies": {}
     }
   },
-  "latest": "v0.1.2"
+  "imports": [
+    "darray"
+  ],
+  "verified_targets": [
+    "windows-x64"
+  ]
 }
