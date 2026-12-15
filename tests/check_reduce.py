@@ -10,6 +10,7 @@ import numpy as np
 
 
 OPERATIONS = ("sum", "prod", "mean", "min", "max")
+NUMPY_IEEE_ZERO = bool(np.signbit(np.min(np.array([-0.0, 0.0]))))
 
 
 def execute(driver, *argv):
@@ -20,7 +21,7 @@ def compare(driver, source, op, axes, keep, where=None, initial=None):
     mask = [-1] if where is None else [where.ndim, *where.shape, where.size, *where.ravel().astype(int)]
     selection = [-1] if axes is None else [len(axes), *axes]
     seed = np.float64(0.0 if initial is None else initial).view(np.int64)
-    args = [op, int(keep), int(initial is not None), seed, source.ndim, *source.shape,
+    args = [op, int(keep), int(initial is not None), seed, int(NUMPY_IEEE_ZERO), source.ndim, *source.shape,
             *selection, *mask, *source.ravel().view(np.int64)]
     result = execute(driver, *args, len(args))
     options = {"axis": axes, "keepdims": keep}
@@ -44,10 +45,13 @@ def compare(driver, source, op, axes, keep, where=None, initial=None):
     np.testing.assert_allclose(observed, expected, atol=2e-13, rtol=2e-13, equal_nan=True)
     if op in ("min", "max", "prod"):
         np.testing.assert_array_equal(np.signbit(observed[observed == 0]),
-                                      np.signbit(expected[expected == 0]))
+                                      np.signbit(expected[expected == 0]),
+                                      err_msg=f"{op} shape={source.shape} axes={axes} masked={where is not None}")
 
 
 def verify(driver, mem_driver):
+    zero_modes = execute(driver, "zero-modes")
+    assert zero_modes.returncode == 0 and zero_modes.stdout.strip() == "PASS signed zero policies", zero_modes
     rng = np.random.default_rng(9892)
     cases = 0
     for shape, selections in (
@@ -88,7 +92,11 @@ def verify(driver, mem_driver):
     for op in ("min", "max"):
         compare(driver, np.zeros((4, 0)), op, (1,), False, initial=-7.0)
         compare(driver, np.ones((3,)), op, (0,), False, where=np.array(True))
-        cases += 2
+        for axes in ((0,), (1,)):
+            zeros = np.array([[-0.0, 0.0], [0.0, -0.0]])
+            compare(driver, zeros, op, axes, True)
+            compare(driver, zeros, op, axes, True, where=np.ones((2, 1), dtype=bool), initial=-0.0)
+        cases += 6
     print(f"PASS {cases} NumPy {np.__version__} reduction and rejection cases")
     if mem_driver is not None:
         for mode in ("repeat", "invalid"):

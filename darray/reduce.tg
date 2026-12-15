@@ -2,7 +2,8 @@
 """Axis reductions over float64 views."""
 
 from ._dense import ArrayF64, _check, _shape_size
-from ._reduce_kernel import _reduce_lane, _reduce_span, _sum_columns, _SUM, _PRODUCT, _MEAN, _MINIMUM, _MAXIMUM
+from ._reduce_kernel import _reduce_lane, _reduce_span, _sum_columns
+from ._reduce_kernel import _SUM, _PRODUCT, _MEAN, _MINIMUM, _MAXIMUM
 
 
 def _operation(name: str) -> int:
@@ -83,8 +84,9 @@ class ReductionPlanF64:
     _input_size: int
     _lane_size: int
     _packed_width: int
+    _ieee_zero: bool
 
-    def __init__(self, shape: list[int], axes: list[int], keepdims: bool = False) -> None:
+    def __init__(self, shape: list[int], axes: list[int], keepdims: bool = False, ieee_zero: bool = False) -> None:
         """Select unique signed axes. An empty list selects no axes."""
         self._input_size = _shape_size(shape)
         rank: int = len(shape)
@@ -107,6 +109,7 @@ class ReductionPlanF64:
         self._dense_strides.resize(rank)
         self._lane_size = 1
         self._packed_width = 0
+        self._ieee_zero = ieee_zero
         for axis in range(rank):
             extent: int = shape[axis]
             if selected[axis] != 0:
@@ -225,7 +228,7 @@ class ReductionPlanF64:
                 if width == 1:
                     position: int = offset
                     for i in range(len(output)):
-                        output[i] = _reduce_span(values, position, self._lane_size, op, seed)
+                        output[i] = _reduce_span(values, position, self._lane_size, op, seed, self._ieee_zero)
                         position += self._lane_size
                     return
                 if op == _SUM or op == _MEAN:
@@ -252,10 +255,10 @@ class ReductionPlanF64:
         mask_position: int = 0
         for i in range(len(output)):
             if contiguous:
-                output[i] = _reduce_span(values, position, self._lane_size, op, seed)
+                output[i] = _reduce_span(values, position, self._lane_size, op, seed, self._ieee_zero)
             else:
                 output[i] = _reduce_lane(values, mask, masked, position, mask_position, self._lane_size,
-                                         op, seed, shape, inner, coords, source_strides, mask_strides)
+                                         op, seed, shape, inner, coords, source_strides, mask_strides, self._ieee_zero)
             for j in range(len(outer) - 1, -1, -1):
                 axis: int = outer[j]
                 coords[axis] += 1
@@ -281,17 +284,18 @@ def _seed(op: int, initial: float, use_initial: bool) -> float:
 
 
 def reduce_f64(source: ArrayF64, operation: str, axes: list[int], keepdims: bool = False,
-               where: ReductionMask = None, initial: float = 0.0, use_initial: bool = False) -> ArrayF64:
+               where: ReductionMask = None, initial: float = 0.0, use_initial: bool = False,
+               ieee_zero: bool = False) -> ArrayF64:
     """Reduce the selected axes of a dense float64 array."""
-    plan: ReductionPlanF64 = ReductionPlanF64(source.shape, axes, keepdims)
+    plan: ReductionPlanF64 = ReductionPlanF64(source.shape, axes, keepdims, ieee_zero)
     return plan.apply(source, operation, where, initial, use_initial)
 
 
 def reduce_all_f64(source: ArrayF64, operation: str, keepdims: bool = False, where: ReductionMask = None,
-                   initial: float = 0.0, use_initial: bool = False) -> ArrayF64:
+                   initial: float = 0.0, use_initial: bool = False, ieee_zero: bool = False) -> ArrayF64:
     """Reduce all axes of a dense float64 array, including a scalar."""
     axes: list[int] = _all_axes(len(source.shape))
-    return reduce_f64(source, operation, axes, keepdims, where, initial, use_initial)
+    return reduce_f64(source, operation, axes, keepdims, where, initial, use_initial, ieee_zero)
 
 
 def _all_axes(rank: int) -> list[int]:

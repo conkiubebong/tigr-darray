@@ -8,20 +8,20 @@ from .view import ArrayViewF64
 
 def reduce_view_f64(source: ArrayViewF64, operation: str, axes: list[int], keepdims: bool = False,
                     where: ReductionMask = None, initial: float = 0.0,
-                    use_initial: bool = False) -> ArrayF64:
+                    use_initial: bool = False, ieee_zero: bool = False) -> ArrayF64:
     """Reduce selected axes directly from the view's current storage."""
     source._check_storage()
-    plan: ReductionPlanF64 = ReductionPlanF64(source._shape, axes, keepdims)
+    plan: ReductionPlanF64 = ReductionPlanF64(source._shape, axes, keepdims, ieee_zero)
     return plan._apply_layout(source._values, source._shape, source._strides, source._offset,
                               operation, where, initial, use_initial)
 
 
 def reduce_all_view_f64(source: ArrayViewF64, operation: str, keepdims: bool = False,
                         where: ReductionMask = None, initial: float = 0.0,
-                        use_initial: bool = False) -> ArrayF64:
+                        use_initial: bool = False, ieee_zero: bool = False) -> ArrayF64:
     """Reduce all axes directly from the view's current storage."""
     axes: list[int] = _all_axes(len(source._shape))
-    return reduce_view_f64(source, operation, axes, keepdims, where, initial, use_initial)
+    return reduce_view_f64(source, operation, axes, keepdims, where, initial, use_initial, ieee_zero)
 
 
 def reduce_view_f64_into(source: ArrayViewF64, plan: ReductionPlanF64, result: ArrayF64,

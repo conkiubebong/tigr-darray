@@ -17,8 +17,9 @@ def _run_case(args: list[str], i: int) -> None:
     keep: bool = args[i + 1] == "1"
     with_initial: bool = args[i + 2] == "1"
     initial: float = __float_from_bits(int(args[i + 3]))
-    rank: int = int(args[i + 4])
-    i += 5
+    ieee_zero: bool = args[i + 4] == "1"
+    rank: int = int(args[i + 5])
+    i += 6
     shape: list[int] = _integers(args, i, rank)
     i += rank
     axis_count: int = int(args[i])
@@ -42,9 +43,9 @@ def _run_case(args: list[str], i: int) -> None:
         source.values[j] = __float_from_bits(int(args[i + j]))
     result: ArrayF64
     if axis_count < 0:
-        result = reduce_all_f64(source, op, keep, where, initial, with_initial)
+        result = reduce_all_f64(source, op, keep, where, initial, with_initial, ieee_zero)
     else:
-        plan: ReductionPlanF64 = ReductionPlanF64(shape, axes, keep)
+        plan: ReductionPlanF64 = ReductionPlanF64(shape, axes, keep, ieee_zero)
         out_shape: list[int] = plan.output_shape()
         result = ArrayF64(out_shape)
         work: ReductionWorkspaceF64 = ReductionWorkspaceF64()
@@ -84,10 +85,30 @@ def _repeat(rounds: int, invalid: bool) -> None:
     print(rounds)
 
 
+def _zero_modes() -> None:
+    shape: list[int] = [2]
+    source: ArrayF64 = ArrayF64(shape)
+    source.values[0] = __float_from_bits(-9223372036854775807 - 1)
+    source.values[1] = 0.0
+    legacy_min: ArrayF64 = reduce_all_f64(source, "min")
+    ieee_min: ArrayF64 = reduce_all_f64(source, "min", ieee_zero=True)
+    assert __float_bits(legacy_min.values[0]) == 0
+    assert __float_bits(ieee_min.values[0]) == __float_bits(source.values[0])
+    source.values[1] = source.values[0]
+    source.values[0] = 0.0
+    legacy_max: ArrayF64 = reduce_all_f64(source, "max")
+    ieee_max: ArrayF64 = reduce_all_f64(source, "max", ieee_zero=True)
+    assert __float_bits(legacy_max.values[0]) == __float_bits(source.values[1])
+    assert __float_bits(ieee_max.values[0]) == 0
+    print("PASS signed zero policies")
+
+
 def _run(args: list[str]) -> None:
     mode: str = args[len(args) - 1]
     if mode == "repeat" or mode == "invalid":
         _repeat(int(args[len(args) - 2]), mode == "invalid")
+    elif mode == "zero-modes":
+        _zero_modes()
     else:
         _run_case(args, len(args) - 1 - int(mode))
 

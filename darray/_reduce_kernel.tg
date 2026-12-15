@@ -7,6 +7,22 @@ _MINIMUM: int = 3
 _MAXIMUM: int = 4
 
 
+def _min_value(acc: float, value: float, ieee_zero: bool) -> float:
+    if value <= acc:
+        if ieee_zero and value == 0.0 and acc == 0.0:
+            return __float_from_bits(__float_bits(acc) | __float_bits(value))
+        return value
+    return acc
+
+
+def _max_value(acc: float, value: float, ieee_zero: bool) -> float:
+    if value >= acc:
+        if ieee_zero and value == 0.0 and acc == 0.0:
+            return __float_from_bits(__float_bits(acc) & __float_bits(value))
+        return value
+    return acc
+
+
 def _pairwise_sum(values: list[float], start: int, count: int) -> float:
     if count > 256:
         left: int = (count // 2) & -4
@@ -27,7 +43,7 @@ def _pairwise_sum(values: list[float], start: int, count: int) -> float:
     return total
 
 
-def _reduce_span(values: list[float], start: int, count: int, op: int, seed: float) -> float:
+def _reduce_span(values: list[float], start: int, count: int, op: int, seed: float, ieee_zero: bool) -> float:
     if op == _SUM:
         return seed + _pairwise_sum(values, start, count)
     if op == _MEAN:
@@ -41,15 +57,13 @@ def _reduce_span(values: list[float], start: int, count: int, op: int, seed: flo
             value: float = values[i]
             if value != value:
                 return value
-            if value <= acc:
-                acc = value
+            acc = _min_value(acc, value, ieee_zero)
     else:
         for i in range(start, start + count):
             value: float = values[i]
             if value != value:
                 return value
-            if value >= acc:
-                acc = value
+            acc = _max_value(acc, value, ieee_zero)
     return acc
 
 
@@ -78,7 +92,7 @@ def _sum_columns(values: list[float], output: list[float], offset: int, width: i
 
 def _reduce_lane(values: list[float], mask: bytearray, masked: bool, position: int, mask_position: int,
                  count: int, op: int, seed: float, shape: list[int], axes: list[int],
-                 coords: list[int], strides: list[int], mask_strides: list[int]) -> float:
+                 coords: list[int], strides: list[int], mask_strides: list[int], ieee_zero: bool) -> float:
     acc: float = seed
     selected: int = 0
     for _ in range(count):
@@ -92,10 +106,9 @@ def _reduce_lane(values: list[float], mask: bytearray, masked: bool, position: i
             elif value != value:
                 acc = value
             elif op == _MINIMUM:
-                if value <= acc:
-                    acc = value
-            elif value >= acc:
-                acc = value
+                acc = _min_value(acc, value, ieee_zero)
+            else:
+                acc = _max_value(acc, value, ieee_zero)
             selected += 1
         for j in range(len(axes) - 1, -1, -1):
             axis: int = axes[j]
