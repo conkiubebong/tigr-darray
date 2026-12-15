@@ -6,6 +6,9 @@ Paths are relative to this folder.
 | --- | --- |
 | `__init__.tg` | Public entry point |
 | `view.tg` | Public shared float64 views, indexing, broadcasting and dense copies |
+| `reduce.tg` | Public dense float64 axis reductions, masks, plans and workspaces |
+| `reduce_view.tg` | Public reductions directly on strided float64 views |
+| `_reduce_kernel.tg` | Contiguous, column-tiled and general strided reduction loops |
 | `fft.tg` | Public one-dimensional complex and real transforms, plans and workspaces |
 | `_fft_kernel.tg` | Twiddle and chirp generation, radix-2/radix-4 butterflies and convolution passes |
 | `_fft_mixed.tg` | Mixed-base indexing and radix-2, radix-3, radix-5 and radix-7 transforms |

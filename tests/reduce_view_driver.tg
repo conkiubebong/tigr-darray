@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from darray import ArrayF64, array_f64
+from darray.reduce import ReductionMask, ReductionPlanF64, ReductionWorkspaceF64
+from darray.reduce_view import reduce_all_view_f64, reduce_view_f64, reduce_view_f64_into
+from darray.view import ArrayViewF64, broadcast_view_f64, slice_axis_f64, transpose_view_f64, view_f64
+
+
+def _check() -> None:
+    shape: list[int] = [2, 3]
+    values: list[float] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    source: ArrayF64 = array_f64(shape, values)
+    base: ArrayViewF64 = view_f64(source)
+    reverse: ArrayViewF64 = slice_axis_f64(base, 1, step=-1, omit_start=True, omit_stop=True)
+    order: list[int] = [1, 0]
+    crossed: ArrayViewF64 = transpose_view_f64(reverse, order)
+    axes: list[int] = [-1]
+    s: ArrayF64 = reduce_view_f64(crossed, "sum", axes)
+    assert s.values[0] == 9.0 and s.values[1] == 7.0 and s.values[2] == 5.0
+
+    raw: bytearray = bytearray(2)
+    raw[1] = u8(1)
+    mask_shape: list[int] = [2]
+    keep: ReductionMask = ReductionMask(mask_shape, raw)
+    mean: ArrayF64 = reduce_view_f64(crossed, "mean", axes, True, keep)
+    expected_shape: list[int] = [3, 1]
+    assert mean.shape == expected_shape
+    assert mean.values[0] == 6.0 and mean.values[1] == 5.0 and mean.values[2] == 4.0
+
+    wide_shape: list[int] = [5, 2, 3]
+    wide: ArrayViewF64 = broadcast_view_f64(reverse, wide_shape)
+    total: ArrayF64 = reduce_all_view_f64(wide, "sum")
+    assert total.values[0] == 105.0
+
+    no_axes: list[int] = []
+    identity: ReductionPlanF64 = ReductionPlanF64(shape, no_axes)
+    work: ReductionWorkspaceF64 = ReductionWorkspaceF64()
+    reduce_view_f64_into(reverse, identity, source, work, "sum")
+    assert source.values[0] == 3.0 and source.values[2] == 1.0
+    assert source.values[3] == 6.0 and source.values[5] == 4.0
+    print("PASS signed strides, broadcast input, mask and overlapping output")
+
+
+_check()

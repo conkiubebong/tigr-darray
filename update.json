@@ -1,6 +1,10 @@
 {
   "name": "tigr_darray",
-  "description": "Tigr DArray provides float64 arrays, matrix operations, byte histograms, Fourier transforms, sorting, and insertion search.",
+  "description": "Tigr DArray provides native float64 array reductions, matrix operations, byte histograms, Fourier transforms, sorting and insertion search.",
+  "summary": "Native float64 arrays with broadcasting, axis reductions, matrices, strided views, byte histograms, stable sort and 1-D FFT.",
+  "domain": "math-data",
+  "use_when": "Compute array reductions, matrix products or FFTs with independently installed native float64 arrays.",
+  "keywords": ["numpy", "array", "matrix", "float64", "fft", "reduction", "sort", "histogram"],
   "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {

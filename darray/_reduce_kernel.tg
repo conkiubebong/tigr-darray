@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+_SUM: int = 0
+_PRODUCT: int = 1
+_MEAN: int = 2
+_MINIMUM: int = 3
+_MAXIMUM: int = 4
+
+
+def _pairwise_sum(values: list[float], start: int, count: int) -> float:
+    if count > 256:
+        left: int = (count // 2) & -4
+        return _pairwise_sum(values, start, left) + _pairwise_sum(values, start + left, count - left)
+    a: float = 0.0
+    b: float = 0.0
+    c: float = 0.0
+    d: float = 0.0
+    end: int = start + (count & -4)
+    for i in range(start, end, 4):
+        a += values[i]
+        b += values[i + 1]
+        c += values[i + 2]
+        d += values[i + 3]
+    total: float = (a + b) + (c + d)
+    for i in range(end, start + count):
+        total += values[i]
+    return total
+
+
+def _reduce_span(values: list[float], start: int, count: int, op: int, seed: float) -> float:
+    if op == _SUM:
+        return seed + _pairwise_sum(values, start, count)
+    if op == _MEAN:
+        return _pairwise_sum(values, start, count) / float(count)
+    acc: float = seed
+    if op == _PRODUCT:
+        for i in range(start, start + count):
+            acc *= values[i]
+    elif op == _MINIMUM:
+        for i in range(start, start + count):
+            value: float = values[i]
+            if value != value:
+                return value
+            if value <= acc:
+                acc = value
+    else:
+        for i in range(start, start + count):
+            value: float = values[i]
+            if value != value:
+                return value
+            if value >= acc:
+                acc = value
+    return acc
+
+
+def _sum_columns(values: list[float], output: list[float], offset: int, width: int,
+                 depth: int, seed: float, mean: bool) -> None:
+    # Keep a strip of destination columns close while visiting each input row once.
+    # Each column retains its source order, including the initial value.
+    base: int = offset
+    for block in range(0, len(output), width):
+        for col in range(0, width, 2048):
+            size: int = min(width - col, 2048)
+            out_at: int = block + col
+            row: int = base + col
+            for j in range(size):
+                output[out_at + j] = seed + values[row + j]
+            for i in range(1, depth):
+                row += width
+                for j in range(size):
+                    output[out_at + j] += values[row + j]
+        base += width * depth
+    if mean:
+        divisor: float = float(depth)
+        for i in range(len(output)):
+            output[i] /= divisor
+
+
+def _reduce_lane(values: list[float], mask: bytearray, masked: bool, position: int, mask_position: int,
+                 count: int, op: int, seed: float, shape: list[int], axes: list[int],
+                 coords: list[int], strides: list[int], mask_strides: list[int]) -> float:
+    acc: float = seed
+    selected: int = 0
+    for _ in range(count):
+        if not masked or mask[mask_position] != u8(0):
+            value: float = values[position]
+            if op <= _MEAN:
+                if op == _PRODUCT:
+                    acc *= value
+                else:
+                    acc += value
+            elif value != value:
+                acc = value
+            elif op == _MINIMUM:
+                if value <= acc:
+                    acc = value
+            elif value >= acc:
+                acc = value
+            selected += 1
+        for j in range(len(axes) - 1, -1, -1):
+            axis: int = axes[j]
+            extent: int = shape[axis]
+            coords[axis] += 1
+            position += strides[axis]
+            mask_position += mask_strides[axis]
+            if coords[axis] < extent:
+                break
+            coords[axis] = 0
+            position -= extent * strides[axis]
+            mask_position -= extent * mask_strides[axis]
+    if op == _MEAN:
+        if selected == 0:
+            return __float_from_bits(0x7ff8000000000000)
+        return acc / float(selected)
+    return acc

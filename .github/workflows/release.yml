@@ -53,7 +53,7 @@ jobs:
 
           $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
           $null = New-Item -ItemType Directory -Path $bundle
-          $archive = Join-Path $bundle 'tigr-darray-source.zip'
+          $archive = Join-Path $bundle 'tigr_darray-source.zip'
           $packer = Join-Path $PWD 'tigr/module/ci/pack-module.ps1'
           $packOptions = @{ Repo = $PWD.Path; Rev = 'HEAD'; Out = $archive }
           if ($env:GITHUB_REF_TYPE -eq 'tag') { $packOptions.Tag = $env:GITHUB_REF_NAME }
@@ -61,16 +61,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
-          Copy-Item tests/order_driver.tg, tests/fft_driver.tg, tests/matrix_driver.tg, tests/matmul_driver.tg $consumer
+          $checks = @('order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view')
+          foreach ($check in $checks) { Copy-Item "tests/${check}_driver.tg" $consumer }
           Push-Location $consumer
           try {
             foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
-              foreach ($check in @('order', 'fft', 'matrix', 'matmul')) {
+              foreach ($check in $checks) {
                 $name = "$check-$target"
                 if ($target -eq 'windows-x64') { $name += '.exe' }
                 $flags = @()
-                if ($target -eq 'windows-x64' -and $check -eq 'matmul') { $flags += '--mem-stats' }
-                & $compiler build "${check}_driver.tg" --path $stdlib --release --strict --target $target @flags -o (Join-Path $bundle $name)
+                if ($check -ne 'reduce_view') { $flags += '--strict' }
+                if ($target -eq 'windows-x64' -and $check -in ('matmul', 'reduce')) { $flags += '--mem-stats' }
+                & $compiler build "${check}_driver.tg" --path $stdlib --release --target $target @flags -o (Join-Path $bundle $name)
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               }
             }
@@ -134,7 +136,9 @@ jobs:
           fft="bundle/fft-$DRIVER_TARGET$suffix"
           matrix="bundle/matrix-$DRIVER_TARGET$suffix"
           matmul="bundle/matmul-$DRIVER_TARGET$suffix"
-          chmod +x "$order" "$fft" "$matrix" "$matmul"
+          reduce="bundle/reduce-$DRIVER_TARGET$suffix"
+          reduce_view="bundle/reduce_view-$DRIVER_TARGET$suffix"
+          chmod +x "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view"
           python -m pip install --only-binary=:all: numpy==2.5.5
           python -B tests/check_order.py "$order"
           python -B tests/check_fft.py "$fft"
@@ -142,6 +146,10 @@ jobs:
           flags=()
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--memory); fi
           python -B tests/check_matmul.py "$matmul" "${flags[@]}"
+          flags=()
+          if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--mem-driver "$reduce"); fi
+          python -B tests/check_reduce.py "$reduce" "${flags[@]}"
+          "$reduce_view"
 
   release:
     needs: smoke

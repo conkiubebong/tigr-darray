@@ -2,6 +2,7 @@
 
 - [Install and build](install.md): installation, compiling, ownership modes.
 - [Arrays](arrays.md): `ArrayF64`, broadcasting addition, sum.
+- [Reductions](reductions.md): selected axes, shapes, masks and reusable output.
 - [Matrices](matrices.md): `MatrixF64`, dot product, vector and stacked matrix products.
 - [Histograms](histograms.md): byte counts and rank queries over strided data.
 - [Views](views.md): slicing, transposing, broadcasting and copying without owning storage.

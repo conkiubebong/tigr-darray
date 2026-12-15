@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Float64 reductions on shared, strided views."""
+
+from ._dense import ArrayF64
+from .reduce import ReductionMask, ReductionPlanF64, ReductionWorkspaceF64, _all_axes
+from .view import ArrayViewF64
+
+
+def reduce_view_f64(source: ArrayViewF64, operation: str, axes: list[int], keepdims: bool = False,
+                    where: ReductionMask = None, initial: float = 0.0,
+                    use_initial: bool = False) -> ArrayF64:
+    """Reduce selected axes directly from the view's current storage."""
+    source._check_storage()
+    plan: ReductionPlanF64 = ReductionPlanF64(source._shape, axes, keepdims)
+    return plan._apply_layout(source._values, source._shape, source._strides, source._offset,
+                              operation, where, initial, use_initial)
+
+
+def reduce_all_view_f64(source: ArrayViewF64, operation: str, keepdims: bool = False,
+                        where: ReductionMask = None, initial: float = 0.0,
+                        use_initial: bool = False) -> ArrayF64:
+    """Reduce all axes directly from the view's current storage."""
+    axes: list[int] = _all_axes(len(source._shape))
+    return reduce_view_f64(source, operation, axes, keepdims, where, initial, use_initial)
+
+
+def reduce_view_f64_into(source: ArrayViewF64, plan: ReductionPlanF64, result: ArrayF64,
+                         work: ReductionWorkspaceF64, operation: str, where: ReductionMask = None,
+                         initial: float = 0.0, use_initial: bool = False) -> None:
+    """Use a prepared plan while preserving source reads if the output overlaps."""
+    source._check_storage()
+    plan._apply_layout_into(source._values, source._shape, source._strides, source._offset,
+                            result, work, operation, where, initial, use_initial)

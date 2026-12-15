@@ -1,8 +1,8 @@
 # Platforms
 
-[`update.json`](../../update.json) lists these verified targets: `windows-x64`, `linux-x64`, `macos-x64`, `macos-arm64`, `android-arm64` and `android-armv7`.
+[`update.json`](../../update.json) lists the verified install targets of the latest release.
 
-The repository workflow [`order.yml`](../../.github/workflows/order.yml) packs the module and builds the order, FFT, matrix and matrix-product test drivers from the packed source for all six targets. It runs them on Windows x64, Linux x64, macOS x64 and macOS arm64. The workflow does not run the Android builds, and it does not include the array or view drivers (see [Testing](testing.md)).
+The repository workflow [`release.yml`](../../.github/workflows/release.yml) packs the module and builds the order, FFT, matrix, matrix-product and reduction test drivers for all six targets. It runs those drivers on Windows x64, Linux x64, macOS x64 and macOS arm64. The Android executables are available in the CI artifact for separate device checks. See [Testing](testing.md) for the full local suite.
 
 The `daomai install` instructions in [Install and build](install.md) are given for Windows x64 and Linux x64.
 

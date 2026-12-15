@@ -28,6 +28,7 @@ print(int(sum_f64(grid)))    # 102
 | `darray` | dense arrays, broadcasting addition, sum | [Arrays](darray/docs/arrays.md) |
 | `darray` | matrices, stacked matrix products | [Matrices](darray/docs/matrices.md) |
 | `darray` | byte histograms | [Histograms](darray/docs/histograms.md) |
+| `darray.reduce`, `darray.reduce_view` | axis reductions, masks, reusable plan and output | [Reductions](darray/docs/reductions.md) |
 | `darray.view` | strided views over float64 storage | [Views](darray/docs/views.md) |
 | `darray.order` | stable sort, argsort, searchsorted | [Sorting and search](darray/docs/sorting.md) |
 | `darray.fft` | complex and real Fourier transforms | [Fourier transforms](darray/docs/fft.md) |

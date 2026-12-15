@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from darray import ArrayF64
+from darray.reduce import ReductionMask, ReductionPlanF64, ReductionWorkspaceF64, reduce_all_f64
+
+
+def _integers(args: list[str], offset: int, count: int) -> list[int]:
+    result: list[int] = []
+    result.resize(count)
+    for i in range(count):
+        result[i] = int(args[offset + i])
+    return result
+
+
+def _run_case(args: list[str], i: int) -> None:
+    op: str = args[i]
+    keep: bool = args[i + 1] == "1"
+    with_initial: bool = args[i + 2] == "1"
+    initial: float = __float_from_bits(int(args[i + 3]))
+    rank: int = int(args[i + 4])
+    i += 5
+    shape: list[int] = _integers(args, i, rank)
+    i += rank
+    axis_count: int = int(args[i])
+    axes: list[int] = _integers(args, i + 1, max(0, axis_count))
+    i += 1 + max(0, axis_count)
+    mask_rank: int = int(args[i])
+    i += 1
+    where: ReductionMask = None
+    if mask_rank >= 0:
+        mask_shape: list[int] = _integers(args, i, mask_rank)
+        i += mask_rank
+        mask_count: int = int(args[i])
+        i += 1
+        bits: bytearray = bytearray(mask_count)
+        for j in range(mask_count):
+            bits[j] = u8(int(args[i + j]))
+        i += mask_count
+        where = ReductionMask(mask_shape, bits)
+    source: ArrayF64 = ArrayF64(shape)
+    for j in range(len(source.values)):
+        source.values[j] = __float_from_bits(int(args[i + j]))
+    result: ArrayF64
+    if axis_count < 0:
+        result = reduce_all_f64(source, op, keep, where, initial, with_initial)
+    else:
+        plan: ReductionPlanF64 = ReductionPlanF64(shape, axes, keep)
+        out_shape: list[int] = plan.output_shape()
+        result = ArrayF64(out_shape)
+        work: ReductionWorkspaceF64 = ReductionWorkspaceF64()
+        plan.apply_into(source, result, work, op, where, initial, with_initial)
+    print(len(result.shape))
+    for extent in result.shape:
+        print(extent)
+    for value in result.values:
+        print(__float_bits(value))
+
+
+def _repeat(rounds: int, invalid: bool) -> None:
+    shape: list[int] = [5, 9]
+    source: ArrayF64 = ArrayF64(shape)
+    axes: list[int] = [1]
+    plan: ReductionPlanF64 = ReductionPlanF64(shape, axes)
+    dims: list[int] = plan.output_shape()
+    dest: ArrayF64 = ArrayF64(dims)
+    scratch: ReductionWorkspaceF64 = ReductionWorkspaceF64()
+    mask_shape: list[int] = [9]
+    mask_values: bytearray = bytearray(9)
+    mask_values[0] = u8(1)
+    mask: ReductionMask = ReductionMask(mask_shape, mask_values)
+    for i in range(len(source.values)):
+        source.values[i] = float(i)
+    plan.apply_into(source, dest, scratch, "mean", mask)
+    for n in range(rounds):
+        if invalid:
+            try:
+                plan.apply_into(source, dest, scratch, "max", mask)
+                assert False
+            except ValueError:
+                assert dest.values[0] == 0.0 and dest.values[4] == 36.0
+        else:
+            plan.apply_into(source, dest, scratch, "mean", mask)
+    assert dest.values[0] == 0.0 and dest.values[4] == 36.0
+    print(rounds)
+
+
+def _run(args: list[str]) -> None:
+    mode: str = args[len(args) - 1]
+    if mode == "repeat" or mode == "invalid":
+        _repeat(int(args[len(args) - 2]), mode == "invalid")
+    else:
+        _run_case(args, len(args) - 1 - int(mode))
+
+
+_run(sys.argv)

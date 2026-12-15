@@ -47,6 +47,10 @@ try {
     }
     $view = Build 'tests/view_driver.tg' 'view' @('--release')
     Step 'check_view' { & $Python -B tests/check_view.py $view }
+    $reduce = Build 'tests/reduce_driver.tg' 'reduce' ($rel + '--mem-stats')
+    Step 'check_reduce' { & $Python -B tests/check_reduce.py $reduce --mem-driver $reduce }
+    $reduceView = Build 'tests/reduce_view_driver.tg' 'reduce-view' @('--release')
+    Step 'check_reduce_view' { & $reduceView }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
