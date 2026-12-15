@@ -85,6 +85,34 @@ def _repeat(rounds: int, invalid: bool) -> None:
     print(rounds)
 
 
+def _repeat_columns(rounds: int) -> None:
+    width: int = 2051
+    shape: list[int] = [2, 3, width]
+    source: ArrayF64 = ArrayF64(shape)
+    for block in range(2):
+        base: int = block * 3 * width
+        for col in range(width):
+            source.values[base + col] = 1.0e16
+            source.values[base + width + col] = -1.0e16
+            source.values[base + 2 * width + col] = float(col + block) + 0.5
+    axes: list[int] = [1]
+    plan: ReductionPlanF64 = ReductionPlanF64(shape, axes)
+    dims: list[int] = plan.output_shape()
+    output: ArrayF64 = ArrayF64(dims)
+    work: ReductionWorkspaceF64 = ReductionWorkspaceF64()
+    for _ in range(rounds + 1):
+        plan.apply_into(source, output, work, "sum", initial=8.0, use_initial=True)
+    for block in range(2):
+        for col in range(width):
+            assert output.values[block * width + col] == float(col + block) + 8.5
+    plan.apply_into(source, output, work, "mean")
+    for block in range(2):
+        for col in range(width):
+            expected: float = (float(col + block) + 0.5) / 3.0
+            assert output.values[block * width + col] == expected
+    print(rounds)
+
+
 def _zero_modes() -> None:
     shape: list[int] = [2]
     source: ArrayF64 = ArrayF64(shape)
@@ -107,6 +135,8 @@ def _run(args: list[str]) -> None:
     mode: str = args[len(args) - 1]
     if mode == "repeat" or mode == "invalid":
         _repeat(int(args[len(args) - 2]), mode == "invalid")
+    elif mode == "columns":
+        _repeat_columns(int(args[len(args) - 2]))
     elif mode == "zero-modes":
         _zero_modes()
     else:

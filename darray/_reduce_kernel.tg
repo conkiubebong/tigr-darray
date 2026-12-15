@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
 
 _SUM: int = 0
 _PRODUCT: int = 1
@@ -72,6 +73,8 @@ def _sum_columns(values: list[float], output: list[float], offset: int, width: i
     # Keep a strip of destination columns close while visiting each input row once.
     # Each column retains its source order, including the initial value.
     base: int = offset
+    source: int = mem.address_of(values)
+    destination: int = mem.address_of(output)
     for block in range(0, len(output), width):
         for col in range(0, width, 2048):
             size: int = min(width - col, 2048)
@@ -81,8 +84,8 @@ def _sum_columns(values: list[float], output: list[float], offset: int, width: i
                 output[out_at + j] = seed + values[row + j]
             for i in range(1, depth):
                 row += width
-                for j in range(size):
-                    output[out_at + j] += values[row + j]
+                status: int = mem.add_f64_span(destination + out_at * 8, source + row * 8, size)
+                assert status == 0
         base += width * depth
     if mean:
         divisor: float = float(depth)

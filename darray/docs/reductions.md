@@ -21,6 +21,8 @@ Empty or fully masked sums and products return their identities, zero and one re
 
 When both signs of zero share an extremum, the default keeps the sign of the last tied element in the logical traversal. Pass `ieee_zero=True` to a reduction plan or a direct reduction to choose negative zero for `min` and positive zero for `max`, matching NumPy's AArch64 extrema. The option has no effect on other operations.
 
+Dense unmasked column sums and means accumulate several adjacent columns through DaoMai's binary64 span operation. The operation retains the order of additions within each column, including any initial value.
+
 ## Reuse a plan and workspace
 
 `ReductionPlanF64(shape, axes, keepdims=False, ieee_zero=False)` snapshots the input and output shapes. Call `plan.output_shape()` to allocate a compatible `ArrayF64`, then pass it and a `ReductionWorkspaceF64` to `plan.apply_into(source, output, work, operation)`. Keep a separate workspace per concurrent call. Once warmed up for the shape, a sequential call reuses its coordinates, mask strides and result staging. Staging keeps reads intact when the output overlaps the input. `plan.apply(source, operation)` allocates a result when reuse is unnecessary.

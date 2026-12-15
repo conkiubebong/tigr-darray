@@ -1,12 +1,12 @@
 # Install and build
 
-On Windows x64 and Linux x64, install from a project directory:
+DArray v0.3.1 requires DaoMai 0.2.13 or later for the native float64 span operation. Install from a project directory on Windows x64 or Linux x64.
 
 ```
 daomai install tigr_darray
 ```
 
-To install a particular version, add it as a suffix, for example `daomai install tigr-darray-0.1.2`.
+To install a particular version, add it as a suffix. For example, `daomai install tigr_darray-0.3.0` installs the previous version.
 
 For manual installation, extract the release ZIP into the project's `modules/` directory so that it contains `modules/darray/__init__.tg`. You can also pass a source checkout to DaoMai with `--path`.
 
