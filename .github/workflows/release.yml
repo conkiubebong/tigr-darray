@@ -62,7 +62,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
-          $checks = @('order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view')
+          $checks = @('array', 'view', 'order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view')
           foreach ($check in $checks) { Copy-Item "tests/${check}_driver.tg" $consumer }
           Push-Location $consumer
           try {
@@ -71,7 +71,7 @@ jobs:
                 $name = "$check-$target"
                 if ($target -eq 'windows-x64') { $name += '.exe' }
                 $flags = @()
-                if ($check -ne 'reduce_view') { $flags += '--strict' }
+                if ($check -notin ('view', 'reduce_view')) { $flags += '--strict' }
                 if ($target -eq 'windows-x64' -and $check -in ('matmul', 'reduce')) { $flags += '--mem-stats' }
                 & $compiler build "${check}_driver.tg" --path $stdlib --release --target $target @flags -o (Join-Path $bundle $name)
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -133,14 +133,18 @@ jobs:
           PY
           suffix=''
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then suffix='.exe'; fi
+          array="bundle/array-$DRIVER_TARGET$suffix"
+          view="bundle/view-$DRIVER_TARGET$suffix"
           order="bundle/order-$DRIVER_TARGET$suffix"
           fft="bundle/fft-$DRIVER_TARGET$suffix"
           matrix="bundle/matrix-$DRIVER_TARGET$suffix"
           matmul="bundle/matmul-$DRIVER_TARGET$suffix"
           reduce="bundle/reduce-$DRIVER_TARGET$suffix"
           reduce_view="bundle/reduce_view-$DRIVER_TARGET$suffix"
-          chmod +x "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view"
+          chmod +x "$array" "$view" "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view"
           python -m pip install --only-binary=:all: numpy==2.5.5
+          python -B tests/check_array.py "$array"
+          python -B tests/check_view.py "$view"
           python -B tests/check_order.py "$order"
           python -B tests/check_fft.py "$fft"
           python -B tests/check_matrix.py "$matrix"
