@@ -5,7 +5,7 @@
   "domain": "math-data",
   "use_when": "Compute array reductions, matrix products or FFTs with independently installed native float64 arrays.",
   "keywords": ["numpy", "array", "matrix", "float64", "fft", "reduction", "sort", "histogram"],
-  "latest": "v0.3.1",
+  "latest": "v0.3.2",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-darray/releases/download/v0.1.0/tigr-darray-v0.1.0.zip",
@@ -40,6 +40,12 @@
     "v0.3.1": {
       "url": "https://github.com/conkiubebong/tigr_darray/releases/download/v0.3.1/tigr_darray-v0.3.1.zip",
       "sha256": "c4108e6e07c89d2f5c8b6bacb40ce7e77276c109a658b47bacb35e05fc25fd4e",
+      "date": "2026-12-16",
+      "dependencies": {}
+    },
+    "v0.3.2": {
+      "url": "https://github.com/conkiubebong/tigr_darray/releases/download/v0.3.2/tigr_darray-v0.3.2.zip",
+      "sha256": "932661bde359eac358d78e5d2d7030cca119a4ac3d2cf7fe2fb04c6721c8c3be",
       "date": "2026-12-16",
       "dependencies": {}
     }
