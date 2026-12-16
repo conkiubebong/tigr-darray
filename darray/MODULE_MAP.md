@@ -18,6 +18,9 @@ Paths are relative to this folder.
 | `_dense.tg` | Owned float64 dense arrays, shape validation, broadcasting and sum |
 | `_matrix.tg` | Packed float64 matrices, shared multiplication, transpose and dot product |
 | `_matmul.tg` | Vector promotion, stacked matrix broadcasting, exact-shape output and reusable workspace |
+| `linalg.tg` | Public batched solve, inverse, determinants and reusable LU factors |
+| `_lu.tg`, `_lu_packed.tg` | Partial pivoting and triangular solves for dense or packed factors |
+| `_det.tg` | Scaled diagonal products and portable logarithms |
 | `_histogram.tg` | Exact strided byte histograms and rank queries |
 | `docs/` | User documentation |
 | `../tests/` | Independent consumers and numerical conformance (not in the release ZIP) |

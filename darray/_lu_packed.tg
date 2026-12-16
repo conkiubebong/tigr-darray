@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+
+
+def _lower(row: int) -> int:
+    return (row * (row - 1)) >> 1
+
+
+def _upper(base: int, col: int) -> int:
+    return base + ((col * (col + 1)) >> 1)
+
+
+def _remainder(address: int, lower: int, upper: int, count: int, value: float) -> float:
+    base_l: i64 = i64(address).wrapping_add(i64(8 * lower))
+    base_u: i64 = i64(address).wrapping_add(i64(8 * upper))
+    pa: float = 0.0
+    pb: float = 0.0
+    pc: float = 0.0
+    pd: float = 0.0
+    end: int = (count & -4) * 8
+    for k in range(0, end, 32):
+        left: i64 = base_l.wrapping_add(i64(k))
+        right: i64 = base_u.wrapping_add(i64(k))
+        pa += mem.read_f64(int(left)) * mem.read_f64(int(right))
+        pb += mem.read_f64(int(left.wrapping_add(i64(8)))) * mem.read_f64(int(right.wrapping_add(i64(8))))
+        pc += mem.read_f64(int(left.wrapping_add(i64(16)))) * mem.read_f64(int(right.wrapping_add(i64(16))))
+        pd += mem.read_f64(int(left.wrapping_add(i64(24)))) * mem.read_f64(int(right.wrapping_add(i64(24))))
+    total: float = (pa + pb) + (pc + pd)
+    for q in range(end, count * 8, 8):
+        total += mem.read_f64(int(base_l.wrapping_add(i64(q)))) * mem.read_f64(int(base_u.wrapping_add(i64(q))))
+    return value - total
+
+
+def _factor_packed_lu(source: list[float], start: int, lu: list[float],
+                      pivots: list[int], size: int) -> int:
+    """Pack strict L by rows and U by columns. Pivot through an index permutation."""
+    lu.resize(size * size)
+    # The owned factor has size*size cells and its storage stays fixed through the panel loop.
+    data: int = mem.address_of(lu)
+    pivots.resize(2 * size)
+    for i in range(size):
+        pivots[size + i] = start + i * size
+    sign: int = 1
+    base: int = _lower(size)
+    for col in range(size):
+        uc: int = _upper(base, col)
+        for row in range(col):
+            lu[uc + row] = _remainder(data, _lower(row), uc, row, source[pivots[size + row] + col])
+        diagonal: float = _remainder(data, _lower(col), uc, col, source[pivots[size + col] + col])
+        selected: int = col
+        value: float = diagonal
+        best: float = abs(value)
+        for row_below in range(col + 1, size):
+            lower: int = _lower(row_below)
+            residual: float = _remainder(data, lower, uc, col, source[pivots[size + row_below] + col])
+            lu[lower + col] = residual
+            strength: float = abs(residual)
+            if strength > best:
+                selected = row_below
+                value = residual
+                best = strength
+        if best == 0.0:
+            return 0
+        pivots[col] = selected
+        if selected != col:
+            left: int = _lower(col)
+            right: int = _lower(selected)
+            for previous in range(col):
+                held: float = lu[left + previous]
+                lu[left + previous] = lu[right + previous]
+                lu[right + previous] = held
+            lu[right + col] = diagonal
+            address: int = pivots[size + col]
+            pivots[size + col] = pivots[size + selected]
+            pivots[size + selected] = address
+            sign = -sign
+        lu[uc + col] = value
+        if best >= 2.2250738585072014e-308:
+            reciprocal: float = 1.0 / value
+            for normal in range(col + 1, size):
+                at: int = _lower(normal) + col
+                lu[at] *= reciprocal
+        else:
+            for subnormal in range(col + 1, size):
+                at_small: int = _lower(subnormal) + col
+                lu[at_small] /= value
+    return sign
+
+
+def _solve_packed_vector(lu: list[float], out: list[float], dest: int, size: int, stride: int) -> None:
+    for row in range(size):
+        source: int = _lower(row)
+        value: float = out[dest + row * stride]
+        for col in range(row):
+            coefficient: float = lu[source + col]
+            if coefficient != 0.0:
+                value -= coefficient * out[dest + col * stride]
+        out[dest + row * stride] = value
+    base: int = _lower(size)
+    for row_back in range(size - 1, -1, -1):
+        diag: int = _upper(base, row_back) + row_back
+        at: int = diag + row_back + 1
+        residual: float = out[dest + row_back * stride]
+        for col_back in range(row_back + 1, size):
+            upper: float = lu[at]
+            if upper != 0.0:
+                residual -= upper * out[dest + col_back * stride]
+            at += col_back + 1
+        out[dest + row_back * stride] = residual / lu[diag]
+
+
+def _solve_packed_quad(lu: list[float], out: list[float], dest: int, size: int, stride: int) -> None:
+    for row in range(size):
+        row_start: int = dest + row * stride
+        lower: int = _lower(row)
+        v0: float = out[row_start]
+        v1: float = out[row_start + 1]
+        v2: float = out[row_start + 2]
+        v3: float = out[row_start + 3]
+        other: int = dest
+        for j in range(row):
+            c: float = lu[lower + j]
+            if c != 0.0:
+                v0 -= c * out[other]
+                v1 -= c * out[other + 1]
+                v2 -= c * out[other + 2]
+                v3 -= c * out[other + 3]
+            other += stride
+        out[row_start] = v0
+        out[row_start + 1] = v1
+        out[row_start + 2] = v2
+        out[row_start + 3] = v3
+
+    base: int = _lower(size)
+    for row_back in range(size - 1, -1, -1):
+        row_end: int = dest + row_back * stride
+        diag: int = _upper(base, row_back) + row_back
+        at: int = diag + row_back + 1
+        v0b: float = out[row_end]
+        v1b: float = out[row_end + 1]
+        v2b: float = out[row_end + 2]
+        v3b: float = out[row_end + 3]
+        following: int = row_end + stride
+        for col in range(row_back + 1, size):
+            u: float = lu[at]
+            if u != 0.0:
+                v0b -= u * out[following]
+                v1b -= u * out[following + 1]
+                v2b -= u * out[following + 2]
+                v3b -= u * out[following + 3]
+            at += col + 1
+            following += stride
+        pivot: float = lu[diag]
+        out[row_end] = v0b / pivot
+        out[row_end + 1] = v1b / pivot
+        out[row_end + 2] = v2b / pivot
+        out[row_end + 3] = v3b / pivot
+
+
+def _solve_packed_matrix(lu: list[float], out: list[float], dest: int, size: int, cols: int) -> None:
+    quad_end: int = cols & -4
+    for col in range(0, quad_end, 4):
+        _solve_packed_quad(lu, out, dest + col, size, cols)
+    for tail in range(quad_end, cols):
+        _solve_packed_vector(lu, out, dest + tail, size, cols)

@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._lu import _factor_lu, _lu_diagonal
+
+_FRACTION: int = 0x000fffffffffffff
+_ONE: int = 0x3ff0000000000000
+_INF: int = 0x7ff0000000000000
+
+
+def _normal_bits(bits: int) -> int:
+    if bits < 0x0010000000000000:
+        return __float_bits(__float_from_bits(bits) * 4503599627370496.0)
+    return bits
+
+
+def _log_magnitude(bits: int) -> float:
+    if bits >= _INF:
+        return __float_from_bits(bits)
+    normal: int = _normal_bits(bits)
+    exponent: int = (normal >> 52) - 1023
+    if normal != bits:
+        exponent -= 52
+    mantissa: float = __float_from_bits((normal & _FRACTION) | _ONE)
+    if mantissa > 1.4142135623730951:
+        mantissa *= 0.5
+        exponent += 1
+    # log(m) = 2 * atanh((m - 1) / (m + 1)). The reduced ratio is at most 0.172.
+    z: float = (mantissa - 1.0) / (mantissa + 1.0)
+    zz: float = z * z
+    polynomial: float = 1.0 / 19.0
+    polynomial = 1.0 / 17.0 + zz * polynomial
+    polynomial = 1.0 / 15.0 + zz * polynomial
+    polynomial = 1.0 / 13.0 + zz * polynomial
+    polynomial = 1.0 / 11.0 + zz * polynomial
+    polynomial = 1.0 / 9.0 + zz * polynomial
+    polynomial = 1.0 / 7.0 + zz * polynomial
+    polynomial = 1.0 / 5.0 + zz * polynomial
+    polynomial = 1.0 / 3.0 + zz * polynomial
+    return 2.0 * z * (1.0 + zz * polynomial) + float(exponent) * 0.6931471805599453
+
+
+def _scaled_product(lu: list[float], size: int, sign: int) -> float:
+    mantissa: float = 1.0
+    exponent: int = 0
+    infinite: bool = False
+    for i in range(size):
+        bits: int = __float_bits(_lu_diagonal(lu, size, i)) & 0x7fffffffffffffff
+        if bits >= _INF:
+            if bits > _INF:
+                return __float_from_bits(bits)
+            infinite = True
+            continue
+        normal: int = _normal_bits(bits)
+        exponent += (normal >> 52) - 1023
+        if normal != bits:
+            exponent -= 52
+        mantissa *= __float_from_bits((normal & _FRACTION) | _ONE)
+        if mantissa >= 2.0:
+            mantissa *= 0.5
+            exponent += 1
+    if infinite or exponent > 1023:
+        return float(sign) * __float_from_bits(_INF)
+    if exponent < -1075:
+        return float(sign) * 0.0
+    if exponent >= -1022:
+        scaled: int = (__float_bits(mantissa) & _FRACTION) | ((exponent + 1023) << 52)
+        return float(sign) * __float_from_bits(scaled)
+    # Scale into the subnormal range in a single rounding multiplication.
+    final_scale: float = __float_from_bits((exponent + 2045) << 52)
+    return (float(sign) * mantissa * final_scale) * __float_from_bits(0x0010000000000000)
+
+
+def _fill_determinants(values: list[float], size: int, outputs: list[float],
+                        signs: list[float], logarithmic: bool) -> None:
+    factor: list[float] = []
+    pivots: list[int] = []
+    block: int = size * size
+    infinity: float = __float_from_bits(_INF)
+    for index in range(len(outputs)):
+        sign: int = 1
+        if size > 0:
+            sign = _factor_lu(values, index * block, factor, pivots, size)
+        if sign == 0:
+            outputs[index] = -infinity if logarithmic else 0.0
+            if logarithmic:
+                signs[index] = 0.0
+            continue
+        for i in range(size):
+            if _lu_diagonal(factor, size, i) < 0.0:
+                sign = -sign
+        if logarithmic:
+            logabs: float = 0.0
+            for j in range(size):
+                bits: int = __float_bits(_lu_diagonal(factor, size, j)) & 0x7fffffffffffffff
+                logabs += _log_magnitude(bits)
+            outputs[index] = logabs
+            signs[index] = float(sign)
+        else:
+            outputs[index] = _scaled_product(factor, size, sign)

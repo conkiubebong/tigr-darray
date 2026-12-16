@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._det import _fill_determinants
+from ._dense import ArrayF64, _check, _shape_size
+from ._lu import _factor_lu, _solve_factored
+from ._matmul import _batch_extent, _batch_steps
+
+
+class LinalgWorkspaceF64:
+    """Reuse LU, batch traversal and transactional output storage between solves."""
+    _lu: list[float]
+    _pivots: list[int]
+    _output: list[float]
+    _shape: list[int]
+    _indices: list[int]
+
+    def __init__(self) -> None:
+        self._lu = []
+        self._pivots = []
+        self._output = []
+        self._shape = []
+        self._indices = []
+
+
+class LuFactorF64:
+    """An owned, row-pivoted factorization of a single square matrix."""
+    _lu: list[float]
+    _pivots: list[int]
+    size: int
+    singular: bool
+
+    def __init__(self, matrix: ArrayF64) -> None:
+        size: int = _square(matrix)
+        if len(matrix.shape) != 2:
+            raise ValueError("LU factorization requires a single matrix")
+        self._lu = []
+        self._pivots = []
+        self.size = size
+        self.singular = _factor_lu(matrix.values, 0, self._lu, self._pivots, size) == 0
+
+
+class SlogdetF64:
+    """Sign and natural logarithm of the absolute determinant, shaped by batch."""
+    sign: ArrayF64
+    logabsdet: ArrayF64
+
+    def __init__(self, shape: list[int]) -> None:
+        self.sign = ArrayF64(shape)
+        self.logabsdet = ArrayF64(shape)
+
+
+def _square(matrix: ArrayF64) -> int:
+    _check(matrix)
+    rank: int = len(matrix.shape)
+    if rank < 2 or matrix.shape[rank - 2] != matrix.shape[rank - 1]:
+        raise ValueError("expected square matrices on the final two axes")
+    return matrix.shape[rank - 1]
+
+
+def _rhs_core(shape: list[int], size: int) -> int:
+    rank: int = len(shape)
+    if rank == 0 or shape[max(0, rank - 2)] != size:
+        raise ValueError("right-hand side does not match square matrix size")
+    if rank == 1:
+        return 1
+    return shape[rank - 1]
+
+
+def _check_result(result: ArrayF64, shape: list[int]) -> None:
+    _check(result)
+    if len(result.shape) != len(shape):
+        raise ValueError("output shape does not match solve shape")
+    for i in range(len(shape)):
+        if result.shape[i] != shape[i]:
+            raise ValueError("output shape does not match solve shape")
+
+
+def _solve_shape(matrix: list[int], rhs: list[int], shape: list[int], size: int, cols: int) -> int:
+    left_batch: int = len(matrix) - 2
+    right_batch: int = max(0, len(rhs) - 2)
+    rank: int = max(left_batch, right_batch)
+    vector: bool = len(rhs) == 1
+    shape.resize(rank + (1 if vector else 2))
+    for axis in range(rank):
+        a: int = _batch_extent(matrix, axis + left_batch - rank)
+        b: int = _batch_extent(rhs, axis + right_batch - rank)
+        if a == 1:
+            shape[axis] = b
+        elif b == 1 or a == b:
+            shape[axis] = a
+        else:
+            raise ValueError("incompatible solve batch dimensions")
+    shape[rank] = size
+    if not vector:
+        shape[rank + 1] = cols
+    return _shape_size(shape)
+
+
+def _empty_batch(shape: list[int], rank: int) -> bool:
+    for axis in range(rank):
+        if shape[axis] == 0:
+            return True
+    return False
+
+
+def _fill_solve(matrix: ArrayF64, rhs: ArrayF64, out: list[float], shape: list[int],
+                size: int, cols: int, workspace: LinalgWorkspaceF64) -> bool:
+    left_batch: int = len(matrix.shape) - 2
+    right_batch: int = max(0, len(rhs.shape) - 2)
+    rank: int = max(left_batch, right_batch)
+    if size == 0 or _empty_batch(shape, rank):
+        return True
+    square: int = size * size
+    lu: list[float] = workspace._lu
+    pivots: list[int] = workspace._pivots
+    if cols == 0:
+        # Each source matrix participates in nonempty broadcasting even without RHS columns.
+        for start in range(0, len(matrix.values), square):
+            if _factor_lu(matrix.values, start, lu, pivots, size) == 0:
+                return False
+        return True
+    block: int = size * cols
+    cursor: list[int] = workspace._indices
+    counters: int = 2 * rank
+    cursor.resize(3 * rank)
+    _batch_steps(matrix.shape, cursor, 0, rank, left_batch, square)
+    _batch_steps(rhs.shape, cursor, rank, rank, right_batch, block)
+    for axis in range(rank):
+        cursor[counters + axis] = 0
+    left: int = 0
+    right: int = 0
+    factored: int = -1
+    for start_out in range(0, len(out), block):
+        if left != factored:
+            if _factor_lu(matrix.values, left, lu, pivots, size) == 0:
+                return False
+            factored = left
+        out.copy_from(rhs.values, right, start_out, block)
+        _solve_factored(lu, pivots, out, start_out, size, cols)
+        for axis_back in range(rank - 1, -1, -1):
+            index: int = counters + axis_back
+            cursor[index] += 1
+            step_a: int = cursor[axis_back]
+            step_b: int = cursor[rank + axis_back]
+            left += step_a
+            right += step_b
+            if cursor[index] < shape[axis_back]:
+                break
+            cursor[index] = 0
+            left -= step_a * shape[axis_back]
+            right -= step_b * shape[axis_back]
+    return True
+
+
+def solve_f64(matrix: ArrayF64, rhs: ArrayF64) -> ArrayF64:
+    """Solve square systems A*X=B, broadcasting all leading batch dimensions."""
+    size: int = _square(matrix)
+    _check(rhs)
+    cols: int = _rhs_core(rhs.shape, size)
+    work: LinalgWorkspaceF64 = LinalgWorkspaceF64()
+    shape: list[int] = work._shape
+    _solve_shape(matrix.shape, rhs.shape, shape, size, cols)
+    output: ArrayF64 = ArrayF64(shape)
+    if not _fill_solve(matrix, rhs, output.values, shape, size, cols, work):
+        raise ValueError("singular matrix")
+    return output
+
+
+def solve_f64_into(matrix: ArrayF64, rhs: ArrayF64, result: ArrayF64, work: LinalgWorkspaceF64) -> None:
+    """Solve into an exact-shaped destination. Preserve it if any matrix is singular."""
+    size: int = _square(matrix)
+    _check(rhs)
+    cols: int = _rhs_core(rhs.shape, size)
+    shape: list[int] = work._shape
+    count: int = _solve_shape(matrix.shape, rhs.shape, shape, size, cols)
+    _check_result(result, shape)
+    backing: list[float] = work._output
+    backing.resize(count)
+    if not _fill_solve(matrix, rhs, backing, shape, size, cols, work):
+        raise ValueError("singular matrix")
+    result.values.copy_from(backing, 0, 0, count)
+
+
+def lu_factor_f64(matrix: ArrayF64) -> LuFactorF64:
+    """Snapshot and factor a single square matrix for repeated solves."""
+    return LuFactorF64(matrix)
+
+
+def lu_solve_f64_into(factor: LuFactorF64, rhs: ArrayF64, result: ArrayF64) -> None:
+    """Reuse a single LU factorization for each RHS batch and an exact output."""
+    _check(rhs)
+    _check_result(result, rhs.shape)
+    size: int = factor.size
+    cols: int = _rhs_core(rhs.shape, size)
+    if _empty_batch(rhs.shape, max(0, len(rhs.shape) - 2)):
+        return
+    if factor.singular:
+        raise ValueError("singular matrix")
+    block: int = size * cols
+    if block == 0:
+        return
+    dest: list[float] = result.values
+    dest.copy_from(rhs.values, 0, 0, len(dest))
+    for start in range(0, len(dest), block):
+        _solve_factored(factor._lu, factor._pivots, dest, start, size, cols)
+
+
+def lu_solve_f64(factor: LuFactorF64, rhs: ArrayF64) -> ArrayF64:
+    """Solve from a previously computed, owned LU factorization."""
+    output: ArrayF64 = ArrayF64(rhs.shape)
+    lu_solve_f64_into(factor, rhs, output)
+    return output
+
+
+def inv_f64(matrix: ArrayF64) -> ArrayF64:
+    """Invert each square matrix independently with row-pivoted LU."""
+    size: int = _square(matrix)
+    result: ArrayF64 = ArrayF64(matrix.shape)
+    if len(result.values) == 0:
+        return result
+    block: int = size * size
+    factor: list[float] = []
+    pivots: list[int] = []
+    for start in range(0, len(result.values), block):
+        if _factor_lu(matrix.values, start, factor, pivots, size) == 0:
+            raise ValueError("singular matrix")
+        for row in range(size):
+            result.values[start + row * (size + 1)] = 1.0
+        _solve_factored(factor, pivots, result.values, start, size, size)
+    return result
+
+
+def _det_shape(shape: list[int]) -> list[int]:
+    rank: int = len(shape) - 2
+    batch: list[int] = []
+    batch.resize(rank)
+    batch.copy_from(shape, 0, 0, rank)
+    return batch
+
+
+def det_f64(matrix: ArrayF64) -> ArrayF64:
+    """Return the determinants of square float64 matrices as a batch-shaped array."""
+    size: int = _square(matrix)
+    shape: list[int] = _det_shape(matrix.shape)
+    result: ArrayF64 = ArrayF64(shape)
+    unused: list[float] = []
+    _fill_determinants(matrix.values, size, result.values, unused, False)
+    return result
+
+
+def slogdet_f64(matrix: ArrayF64) -> SlogdetF64:
+    """Return determinant signs and log magnitudes without forming the determinant."""
+    size: int = _square(matrix)
+    shape: list[int] = _det_shape(matrix.shape)
+    result: SlogdetF64 = SlogdetF64(shape)
+    _fill_determinants(matrix.values, size, result.logabsdet.values, result.sign.values, True)
+    return result

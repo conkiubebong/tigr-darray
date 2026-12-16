@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._lu_packed import _factor_packed_lu, _lower, _solve_packed_matrix, _solve_packed_vector, _upper
+
+_MIN_NORMAL: float = 2.2250738585072014e-308
+_PACKED_LU_THRESHOLD: int = 24
+
+
+def _swap_rows(data: list[float], first: int, second: int, width: int) -> None:
+    for col in range(width):
+        held: float = data[first + col]
+        data[first + col] = data[second + col]
+        data[second + col] = held
+
+
+def _subtract_row(data: list[float], dest: int, ref: int, count: int, scale: float) -> None:
+    end: int = count & -4
+    for i in range(0, end, 4):
+        data[dest + i] = data[dest + i] - scale * data[ref + i]
+        data[dest + i + 1] = data[dest + i + 1] - scale * data[ref + i + 1]
+        data[dest + i + 2] = data[dest + i + 2] - scale * data[ref + i + 2]
+        data[dest + i + 3] = data[dest + i + 3] - scale * data[ref + i + 3]
+    for j in range(end, count):
+        data[dest + j] = data[dest + j] - scale * data[ref + j]
+
+
+def _factor_lu(source: list[float], start: int, lu: list[float], pivots: list[int], size: int) -> int:
+    """Factor P*A = L*U, returning the permutation sign or zero on a zero pivot."""
+    if size >= _PACKED_LU_THRESHOLD:
+        return _factor_packed_lu(source, start, lu, pivots, size)
+    count: int = size * size
+    lu.resize(count)
+    pivots.resize(size)
+    lu.copy_from(source, start, 0, count)
+    sign: int = 1
+    for k in range(size):
+        pivot: int = k
+        pivot_row: int = k * size
+        best: float = abs(lu[pivot_row + k])
+        for entry in range(pivot_row + size + k, count, size):
+            candidate: float = abs(lu[entry])
+            if candidate > best:
+                best = candidate
+                pivot = entry // size
+        if best == 0.0:
+            return 0
+        pivots[k] = pivot
+        if pivot != k:
+            _swap_rows(lu, pivot_row, pivot * size, size)
+            sign = -sign
+        diagonal: float = lu[pivot_row + k]
+        remaining: int = size - k - 1
+        normal: bool = best >= _MIN_NORMAL
+        inverse: float = 0.0
+        if normal:
+            inverse = 1.0 / diagonal
+        for target in range(pivot_row + size, count, size):
+            at: int = target + k
+            factor: float = lu[at]
+            if factor != 0.0:
+                # Dividing each multiplier handles pivots with overflowing reciprocals.
+                factor = factor * inverse if normal else factor / diagonal
+                lu[at] = factor
+                _subtract_row(lu, at + 1, pivot_row + k + 1, remaining, factor)
+    return sign
+
+
+def _solve_vector(lu: list[float], out: list[float], dest: int, size: int) -> None:
+    for row in range(size):
+        base: int = row * size
+        value: float = out[dest + row]
+        for col in range(row):
+            coefficient: float = lu[base + col]
+            if coefficient != 0.0:
+                value -= coefficient * out[dest + col]
+        out[dest + row] = value
+    for row_back in range(size - 1, -1, -1):
+        base_back: int = row_back * size
+        residual: float = out[dest + row_back]
+        for col_back in range(row_back + 1, size):
+            upper: float = lu[base_back + col_back]
+            if upper != 0.0:
+                residual -= upper * out[dest + col_back]
+        out[dest + row_back] = residual / lu[base_back + row_back]
+
+
+def _solve_factored(lu: list[float], pivots: list[int], out: list[float],
+                    dest: int, size: int, cols: int) -> None:
+    for k in range(size):
+        pivot: int = pivots[k]
+        if pivot != k:
+            _swap_rows(out, dest + k * cols, dest + pivot * cols, cols)
+    if cols == 1:
+        if size >= _PACKED_LU_THRESHOLD:
+            _solve_packed_vector(lu, out, dest, size, 1)
+        else:
+            _solve_vector(lu, out, dest, size)
+        return
+    if size >= _PACKED_LU_THRESHOLD:
+        _solve_packed_matrix(lu, out, dest, size, cols)
+        return
+    for row in range(size):
+        row_at: int = dest + row * cols
+        base: int = row * size
+        for col in range(row):
+            scale: float = lu[base + col]
+            if scale != 0.0:
+                _subtract_row(out, row_at, dest + col * cols, cols, scale)
+    for row_back in range(size - 1, -1, -1):
+        row_end: int = dest + row_back * cols
+        base_end: int = row_back * size
+        for col_back in range(row_back + 1, size):
+            upper: float = lu[base_end + col_back]
+            if upper != 0.0:
+                _subtract_row(out, row_end, dest + col_back * cols, cols, upper)
+        diag: float = lu[base_end + row_back]
+        if abs(diag) >= _MIN_NORMAL:
+            inverse: float = 1.0 / diag
+            for i in range(cols):
+                out[row_end + i] = out[row_end + i] * inverse
+        else:
+            # A subnormal pivot may have an infinite reciprocal even when a quotient is finite.
+            for j in range(cols):
+                out[row_end + j] = out[row_end + j] / diag
+
+
+def _lu_diagonal(lu: list[float], size: int, row: int) -> float:
+    if size >= _PACKED_LU_THRESHOLD:
+        return lu[_upper(_lower(size), row) + row]
+    return lu[row * (size + 1)]

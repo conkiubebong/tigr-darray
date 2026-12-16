@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 872e4aa9552dce9a4d2f196bc4ef5e9cc43b171f
+  TIGR_REVISION: 6d53f82fd326f6cfd8f8fb0abe2b8a39520b0117
 
 jobs:
   build:
@@ -27,30 +27,23 @@ jobs:
           ref: ${{ env.TIGR_REVISION }}
           path: tigr
           persist-credentials: false
-      - name: Bootstrap DaoMai and build from the source ZIP
+      - name: Verify DaoMai and build from the source ZIP
         shell: pwsh
         run: |
           $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
-          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
-          $stdlib = Join-Path $PWD 'tigr/compiler'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.14'
-          Invoke-WebRequest "$release/tigr-v0.2.14-windows-x64-embeddable.zip" -OutFile $seed
-          if ((Get-FileHash $seed).Hash -ne '2C35531CC5B9E51E53EA383EB262901757749169A4C144C99052D52E2032201C') {
-            throw 'DaoMai seed checksum mismatch'
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.19'
+          Invoke-WebRequest "$release/tigr-v0.2.19-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne '42D1AB300D2EBFE5A2072EBAFB0150AF125DB81DC00852173F6184A812E9CC9E') {
+            throw 'DaoMai archive checksum mismatch'
           }
           Expand-Archive $seed $homeDir
-          Push-Location tigr
-          try {
-            $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp', 'compiler/rt', 'compiler/wasm',
-                       'vendor/tigr_pe', 'vendor/tigr_bytesutil', 'vendor/tigr_sha256', 'vendor/tigr_checksums') |
-              ForEach-Object { '--path'; $_ }
-            & "$homeDir/daomai.exe" build cli/daomai.tg @paths --release -o $compiler
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
+          $compiler = Join-Path $homeDir 'daomai.exe'
+          $digest = (Get-FileHash $compiler).Hash
+          if ($digest -ne '5ECD3C40CA22876C48FBB4A51E9E1A75F697C3B4D4EF19E6515DFA1D0D055104') {
+            throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai revision $env:TIGR_REVISION SHA-256 $((Get-FileHash $compiler).Hash)"
+          Write-Host "DaoMai v0.2.19 revision $env:TIGR_REVISION SHA-256 $digest"
 
           $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
           $null = New-Item -ItemType Directory -Path $bundle
@@ -62,7 +55,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
-          $checks = @('array', 'view', 'order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view')
+          $checks = @('array', 'view', 'order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view', 'linalg')
           foreach ($check in $checks) { Copy-Item "tests/${check}_driver.tg" $consumer }
           Push-Location $consumer
           try {
@@ -73,7 +66,8 @@ jobs:
                 $flags = @()
                 if ($check -notin ('view', 'reduce_view')) { $flags += '--strict' }
                 if ($target -eq 'windows-x64' -and $check -in ('matmul', 'reduce')) { $flags += '--mem-stats' }
-                & $compiler build "${check}_driver.tg" --path $stdlib --release --target $target @flags -o (Join-Path $bundle $name)
+                if ($target -eq 'windows-x64' -and $check -eq 'linalg') { $flags += @('--mem-stats', '--mem-debug') }
+                & $compiler build "${check}_driver.tg" --path $homeDir --release --target $target @flags -o (Join-Path $bundle $name)
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               }
             }
@@ -141,7 +135,8 @@ jobs:
           matmul="bundle/matmul-$DRIVER_TARGET$suffix"
           reduce="bundle/reduce-$DRIVER_TARGET$suffix"
           reduce_view="bundle/reduce_view-$DRIVER_TARGET$suffix"
-          chmod +x "$array" "$view" "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view"
+          linalg="bundle/linalg-$DRIVER_TARGET$suffix"
+          chmod +x "$array" "$view" "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view" "$linalg"
           python -m pip install --only-binary=:all: numpy==2.5.5
           python -B tests/check_array.py "$array"
           python -B tests/check_view.py "$view"
@@ -151,6 +146,7 @@ jobs:
           flags=()
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--memory); fi
           python -B tests/check_matmul.py "$matmul" "${flags[@]}"
+          python -B tests/check_linalg.py "$linalg" "${flags[@]}"
           flags=()
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--mem-driver "$reduce"); fi
           python -B tests/check_reduce.py "$reduce" "${flags[@]}"

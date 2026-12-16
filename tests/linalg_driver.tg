@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+import mem
+import sys
+from darray import ArrayF64, array_f64
+from darray.linalg import LinalgWorkspaceF64, LuFactorF64, SlogdetF64
+from darray.linalg import det_f64, inv_f64, lu_factor_f64, lu_solve_f64, lu_solve_f64_into
+from darray.linalg import slogdet_f64, solve_f64, solve_f64_into
+
+
+def _shape(text: str) -> list[int]:
+    dims: list[int] = []
+    if text != "scalar":
+        words: list[str] = text.split(",")
+        for word in words:
+            dims.append(int(word))
+    return dims
+
+
+def _input(path: str, shape_text: str) -> ArrayF64:
+    dims: list[int] = _shape(shape_text)
+    result: ArrayF64 = ArrayF64(dims)
+    raw: list[int] = fs.read_bytes(path)
+    assert len(raw) == 8 * len(result.values)
+    base: int = mem.address_of(result.values)
+    for index in range(len(raw)):
+        mem.write_u8(base + index, raw[index])
+    return result
+
+
+def _output(value: ArrayF64) -> None:
+    print(len(value.shape))
+    for extent in value.shape:
+        print(extent)
+    for index in range(len(value.values)):
+        print(__float_bits(value.values[index]))
+
+
+def _fixture() -> ArrayF64:
+    return array_f64([2, 2], [0.0, 3.0, 2.0, 1.0])
+
+
+def _alias_and_errors() -> None:
+    left: ArrayF64 = _fixture()
+    rhs: ArrayF64 = array_f64([2, 2], [9.0, 6.0, 13.0, 8.0])
+    job: LinalgWorkspaceF64 = LinalgWorkspaceF64()
+    expected: ArrayF64 = solve_f64(left, rhs)
+    solution: ArrayF64 = ArrayF64(rhs.shape)
+    factor: LuFactorF64 = lu_factor_f64(left)
+    assert not factor.singular and factor.size == 2
+    solve_f64_into(left, rhs, left, job)
+    assert left.values[0] == 5.0 and left.values[1] == 3.0
+    lu_solve_f64_into(factor, rhs, solution)
+    lu_solve_f64_into(factor, rhs, rhs)
+    for i in range(4):
+        assert expected.values[i] == rhs.values[i] and expected.values[i] == solution.values[i]
+
+    src: ArrayF64 = array_f64([2, 2, 2], [1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 0.0])
+    vector: ArrayF64 = array_f64([2], [1.0, 2.0])
+    untouched: ArrayF64 = array_f64([2, 2], [41.0, 42.0, 43.0, 44.0])
+    rectangle_shape: list[int] = [1, 2]
+    wrong_shape: list[int] = [1]
+    scalar_shape: list[int] = []
+    square_shape: list[int] = [2, 2]
+    damaged_shape: list[int] = [2]
+    rectangular: ArrayF64 = ArrayF64(rectangle_shape)
+    wrong: ArrayF64 = ArrayF64(wrong_shape)
+    scalar: ArrayF64 = ArrayF64(scalar_shape)
+    bad: ArrayF64 = ArrayF64(square_shape)
+    damaged: ArrayF64 = ArrayF64(damaged_shape)
+    damaged.values.resize(1)
+    caught: int = 0
+    try:
+        solve_f64_into(src, vector, untouched, job)
+    except ValueError:
+        caught += 1
+    try:
+        solve_f64_into(left, vector, untouched, job)
+    except ValueError:
+        caught += 1
+    try:
+        solve_f64_into(left, wrong, untouched, job)
+    except ValueError:
+        caught += 1
+    try:
+        solve_f64_into(left, scalar, untouched, job)
+    except ValueError:
+        caught += 1
+    try:
+        solve_f64_into(left, damaged, untouched, job)
+    except ValueError:
+        caught += 1
+    try:
+        inv_f64(bad)
+    except ValueError:
+        caught += 1
+    try:
+        det_f64(rectangular)
+    except ValueError:
+        caught += 1
+    try:
+        lu_factor_f64(src)
+    except ValueError:
+        caught += 1
+    invalid_factor: LuFactorF64 = lu_factor_f64(bad)
+    assert invalid_factor.singular
+    try:
+        lu_solve_f64_into(invalid_factor, vector, vector)
+    except ValueError:
+        caught += 1
+    for j in range(4):
+        assert untouched.values[j] == float(41 + j)
+    assert caught == 9
+    print(caught)
+
+
+def _repeat(rounds: int) -> None:
+    matrix: ArrayF64 = _fixture()
+    rhs: ArrayF64 = array_f64([2, 2], [9.0, 6.0, 13.0, 8.0])
+    out: ArrayF64 = ArrayF64(rhs.shape)
+    factor: LuFactorF64 = lu_factor_f64(matrix)
+    job: LinalgWorkspaceF64 = LinalgWorkspaceF64()
+    solve_f64_into(matrix, rhs, out, job)
+    lu_solve_f64_into(factor, rhs, out)
+    for j in range(rounds):
+        solve_f64_into(matrix, rhs, out, job)
+        lu_solve_f64_into(factor, rhs, out)
+    assert out.values[0] == 5.0
+    print(rounds)
+
+
+def _repeat_packed(rounds: int) -> None:
+    matrix_shape: list[int] = [32, 32]
+    rhs_shape: list[int] = [32, 4]
+    matrix: ArrayF64 = ArrayF64(matrix_shape)
+    rhs: ArrayF64 = ArrayF64(rhs_shape)
+    out: ArrayF64 = ArrayF64(rhs_shape)
+    for row in range(32):
+        matrix.values[row * 33] = 2.0
+        rhs.values[row * 4] = float(row) * 2.0
+    work: LinalgWorkspaceF64 = LinalgWorkspaceF64()
+    factor: LuFactorF64 = lu_factor_f64(matrix)
+    solve_f64_into(matrix, rhs, out, work)
+    lu_solve_f64_into(factor, rhs, out)
+    for i in range(rounds):
+        solve_f64_into(matrix, rhs, out, work)
+        lu_solve_f64_into(factor, rhs, out)
+    assert out.values[124] == 31.0
+    print(rounds)
+
+
+def _main(args: list[str]) -> None:
+    tail: int = len(args) - 5
+    mode: str = args[tail]
+    if mode == "errors":
+        _alias_and_errors()
+        return
+    if mode == "repeat":
+        _repeat(int(args[tail + 1]))
+        return
+    if mode == "repeat-packed":
+        _repeat_packed(int(args[tail + 1]))
+        return
+    matrix: ArrayF64 = _input(args[tail + 1], args[tail + 2])
+    if mode == "det":
+        _output(det_f64(matrix))
+    elif mode == "slogdet":
+        pair: SlogdetF64 = slogdet_f64(matrix)
+        _output(pair.sign)
+        _output(pair.logabsdet)
+    elif mode == "inv":
+        _output(inv_f64(matrix))
+    else:
+        rhs: ArrayF64 = _input(args[tail + 3], args[tail + 4])
+        if mode == "factored":
+            factor: LuFactorF64 = lu_factor_f64(matrix)
+            _output(lu_solve_f64(factor, rhs))
+        else:
+            assert mode == "solve"
+            _output(solve_f64(matrix, rhs))
+
+
+_main(sys.argv)
