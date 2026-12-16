@@ -1,11 +1,11 @@
 {
   "name": "tigr_darray",
-  "description": "Tigr DArray provides native float64 array reductions, matrix operations, byte histograms, Fourier transforms, sorting and insertion search.",
-  "summary": "Native float64 arrays with broadcasting, axis reductions, matrices, strided views, byte histograms, stable sort and 1-D FFT.",
+  "description": "Tigr DArray adds batched float64 solves, inverse, determinants and reusable LU factors to its dense array, reduction, sorting and FFT APIs.",
+  "summary": "Native float64 arrays with broadcasting, axis reductions, linear solves, matrix products, views, stable sorting and 1-D FFT.",
   "domain": "math-data",
-  "use_when": "Compute array reductions, matrix products or FFTs with independently installed native float64 arrays.",
+  "use_when": "Solve dense linear systems, multiply matrices or run reductions and FFTs with native float64 arrays.",
   "keywords": ["numpy", "array", "matrix", "float64", "fft", "reduction", "sort", "histogram"],
-  "latest": "v0.3.2",
+  "latest": "v0.3.3",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-darray/releases/download/v0.1.0/tigr-darray-v0.1.0.zip",
@@ -46,6 +46,12 @@
     "v0.3.2": {
       "url": "https://github.com/conkiubebong/tigr_darray/releases/download/v0.3.2/tigr_darray-v0.3.2.zip",
       "sha256": "932661bde359eac358d78e5d2d7030cca119a4ac3d2cf7fe2fb04c6721c8c3be",
+      "date": "2026-12-16",
+      "dependencies": {}
+    },
+    "v0.3.3": {
+      "url": "https://github.com/conkiubebong/tigr_darray/releases/download/v0.3.3/tigr_darray-v0.3.3.zip",
+      "sha256": "d3078b40bde2c335fe84a1c248ce5965afb945088aba062be48c252270f5ba35",
       "date": "2026-12-16",
       "dependencies": {}
     }
