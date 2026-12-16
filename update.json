@@ -1,11 +1,11 @@
 {
   "name": "tigr_darray",
-  "description": "Tigr DArray adds packed NPY interchange, binary64 file I/O and reusable direct-read plans. Verified with DaoMai v0.2.20 and NumPy 2.5.5.",
-  "summary": "Native float64 arrays with broadcasting, reductions, linear solves, matrix products, views, stable sorting, 1-D FFT and packed NPY interchange.",
+  "description": "Tigr DArray adds dense float64 concatenation and stacking with reusable outputs. Verified with DaoMai v0.2.23 and NumPy 2.5.5.",
+  "summary": "Native float64 arrays with broadcasting, reductions, linear solves, matrix products, views, stable sorting, 1-D FFT, packed NPY interchange and axis joins.",
   "domain": "math-data",
   "use_when": "Read and write NumPy arrays or run linear systems, matrix products, reductions and FFTs in native Tigr.",
   "keywords": ["numpy", "array", "matrix", "float64", "fft", "reduction", "sort", "npy"],
-  "latest": "v0.3.4",
+  "latest": "v0.3.5",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-darray/releases/download/v0.1.0/tigr-darray-v0.1.0.zip",
@@ -59,6 +59,12 @@
       "url": "https://github.com/conkiubebong/tigr_darray/releases/download/v0.3.4/tigr_darray-v0.3.4.zip",
       "sha256": "96538cf1eeebb034e237155ba940f4dd9b211631f7841bcd1b41612324f78b23",
       "date": "2026-12-16",
+      "dependencies": {}
+    },
+    "v0.3.5": {
+      "url": "https://github.com/conkiubebong/tigr_darray/releases/download/v0.3.5/tigr_darray-v0.3.5.zip",
+      "sha256": "9dc32a9bee4a1d6ec15152d75f9bf735ac9a6d55182838d1324fdddb6ee23765",
+      "date": "2026-12-17",
       "dependencies": {}
     }
   },
