@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Join dense row-major arrays by copying contiguous spans."""
+
+import mem
+from ._dense import ArrayF64, _MAX_ELEMENTS, _MAX_RANK, _check
+
+
+def _join_axis(sources: list[ArrayF64], axis: int, stacking: bool) -> int:
+    if len(sources) == 0:
+        raise ValueError("array join requires at least one input")
+    rank: int = len(sources[0].shape) + (1 if stacking else 0)
+    if rank > _MAX_RANK:
+        raise ValueError("array rank exceeds 64")
+    if axis < 0:
+        axis += rank
+    if axis < 0 or axis >= rank:
+        raise ValueError("array join axis out of range")
+    return axis
+
+
+def _joined_shape(sources: list[ArrayF64], axis: int, stacking: bool) -> list[int]:
+    first: list[int] = sources[0].shape
+    extent: int = 0
+    for i in range(len(sources)):
+        source: ArrayF64 = sources[i]
+        _check(source)
+        if len(source.shape) != len(first):
+            raise ValueError("array join inputs have different ranks")
+        for j in range(len(first)):
+            if (stacking or j != axis) and source.shape[j] != first[j]:
+                raise ValueError("array join inputs have incompatible shapes")
+        extra: int = 1 if stacking else source.shape[axis]
+        if extra > _MAX_ELEMENTS - extent:
+            raise ValueError("joined array dimension exceeds the element budget")
+        extent += extra
+    shape: list[int] = []
+    for j in range(len(first)):
+        if stacking and j == axis:
+            shape.append(extent)
+        shape.append(extent if not stacking and j == axis else first[j])
+    if stacking and axis == len(first):
+        shape.append(extent)
+    return shape
+
+
+def _flat_shape(sources: list[ArrayF64]) -> list[int]:
+    if len(sources) == 0:
+        raise ValueError("array join requires at least one input")
+    total: int = 0
+    for i in range(len(sources)):
+        source: ArrayF64 = sources[i]
+        _check(source)
+        size: int = len(source.values)
+        if size > _MAX_ELEMENTS - total:
+            raise ValueError("array element budget exceeded")
+        total += size
+    return [total]
+
+
+def _check_join_output(output: ArrayF64, shape: list[int]) -> None:
+    _check(output)
+    if len(output.shape) != len(shape):
+        raise ValueError("array join output shape mismatch")
+    for i in range(len(shape)):
+        if output.shape[i] != shape[i]:
+            raise ValueError("array join output shape mismatch")
+
+
+def _copy_whole(sources: list[ArrayF64], output: list[float]) -> None:
+    offset: int = 0
+    for i in range(len(sources)):
+        values: list[float] = sources[i].values
+        count: int = len(values)
+        if count != 0:
+            output.copy_from(values, 0, offset, count)
+            offset += count
+
+
+def _copy_pairs(left: list[float], right: list[float], destination: int, rows: int) -> None:
+    a: i64 = i64(mem.address_of(left))
+    b: i64 = i64(mem.address_of(right))
+    out: i64 = i64(destination)
+    word: i64 = i64(8)
+    pair: i64 = i64(16)
+    for row in range(rows):
+        mem.write_i64(int(out), mem.read_i64(int(a)))
+        mem.write_i64(int(out.wrapping_add(word)), mem.read_i64(int(b)))
+        a = a.wrapping_add(word)
+        b = b.wrapping_add(word)
+        out = out.wrapping_add(pair)
+
+
+def _copy_join(sources: list[ArrayF64], axis: int, stacking: bool, result: ArrayF64) -> None:
+    output: list[float] = result.values
+    total: int = len(output)
+    if total == 0:
+        return
+    if axis == 0:
+        _copy_whole(sources, output)
+        return
+    width: int = 1
+    for j in range(axis + 1, len(result.shape)):
+        width *= result.shape[j]
+    stride: int = result.shape[axis] * width
+    rows: int = total // stride
+    if stride == 2 and len(sources) == 2 and len(sources[0].values) == rows and len(sources[1].values) == rows:
+        _copy_pairs(sources[0].values, sources[1].values, mem.address_of(output), rows)
+        return
+    start: int = 0
+    for i in range(len(sources)):
+        source: ArrayF64 = sources[i]
+        values: list[float] = source.values
+        chunk: int = width if stacking else source.shape[axis] * width
+        if chunk != 0:
+            index: int = 0
+            if chunk == 1:
+                for dst in range(start, total, stride):
+                    output[dst] = values[index]
+                    index += 1
+            else:
+                for dst in range(start, total, stride):
+                    output.copy_from(values, index, dst, chunk)
+                    index += chunk
+            start += chunk
+
+
+def concatenate_f64(sources: list[ArrayF64], axis: int = 0) -> ArrayF64:
+    """Copy dense arrays into one array along an existing signed axis."""
+    normalized: int = _join_axis(sources, axis, False)
+    shape: list[int] = _joined_shape(sources, normalized, False)
+    result: ArrayF64 = ArrayF64(shape)
+    _copy_join(sources, normalized, False, result)
+    return result
+
+
+def concatenate_f64_into(sources: list[ArrayF64], output: ArrayF64, axis: int = 0) -> None:
+    """Concatenate along an existing signed axis into a preallocated result."""
+    normalized: int = _join_axis(sources, axis, False)
+    shape: list[int] = _joined_shape(sources, normalized, False)
+    _check_join_output(output, shape)
+    _copy_join(sources, normalized, False, output)
+
+
+def concatenate_flat_f64(sources: list[ArrayF64]) -> ArrayF64:
+    """Flatten dense arrays in row-major order and concatenate into a vector."""
+    shape: list[int] = _flat_shape(sources)
+    result: ArrayF64 = ArrayF64(shape)
+    _copy_whole(sources, result.values)
+    return result
+
+
+def concatenate_flat_f64_into(sources: list[ArrayF64], output: ArrayF64) -> None:
+    """Copy flattened dense arrays into a preallocated vector."""
+    shape: list[int] = _flat_shape(sources)
+    _check_join_output(output, shape)
+    _copy_whole(sources, output.values)
+
+
+def stack_f64(sources: list[ArrayF64], axis: int = 0) -> ArrayF64:
+    """Stack equally shaped dense arrays along a new signed axis."""
+    normalized: int = _join_axis(sources, axis, True)
+    shape: list[int] = _joined_shape(sources, normalized, True)
+    result: ArrayF64 = ArrayF64(shape)
+    _copy_join(sources, normalized, True, result)
+    return result
+
+
+def stack_f64_into(sources: list[ArrayF64], output: ArrayF64, axis: int = 0) -> None:
+    """Stack equally shaped dense arrays into a preallocated result."""
+    normalized: int = _join_axis(sources, axis, True)
+    shape: list[int] = _joined_shape(sources, normalized, True)
+    _check_join_output(output, shape)
+    _copy_join(sources, normalized, True, output)

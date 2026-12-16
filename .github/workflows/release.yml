@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 011b19b0f089457421b96ef27a0c19136e734ff4
+  TIGR_REVISION: 152989d9d640c954a85494ccabccedcca1faef48
 
 jobs:
   build:
@@ -32,18 +32,18 @@ jobs:
         run: |
           $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.20'
-          Invoke-WebRequest "$release/tigr-v0.2.20-windows-x64-embeddable.zip" -OutFile $seed
-          if ((Get-FileHash $seed).Hash -ne '0BD6A861D27FC5AEC4C5B81470A013CFE2A490D5BCEBEA93A6A2E83276B4F145') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.23'
+          Invoke-WebRequest "$release/tigr-v0.2.23-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne '2DCAE1DEEF09811784741091B15CCA0CC98E7CC56AC1A9C4DE9F131FB67E782E') {
             throw 'DaoMai archive checksum mismatch'
           }
           Expand-Archive $seed $homeDir
           $compiler = Join-Path $homeDir 'daomai.exe'
           $digest = (Get-FileHash $compiler).Hash
-          if ($digest -ne 'BA23779BFD94DA780272BA5860D92A4B42EDD892AB488E134023804537974418') {
+          if ($digest -ne '2CC28C37B0584B6AF3D7E8465403C36D2DE43B7C6DE7616A6A1F9DBEB34CD17B') {
             throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai v0.2.20 revision $env:TIGR_REVISION SHA-256 $digest"
+          Write-Host "DaoMai v0.2.23 revision $env:TIGR_REVISION SHA-256 $digest"
 
           $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
           $null = New-Item -ItemType Directory -Path $bundle
@@ -55,7 +55,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
-          $checks = @('array', 'view', 'order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view', 'linalg', 'npy', 'npy_view')
+          $checks = @('array', 'view', 'order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view', 'linalg', 'npy', 'npy_view', 'join')
           foreach ($check in $checks) { Copy-Item "tests/${check}_driver.tg" $consumer }
           Push-Location $consumer
           try {
@@ -66,7 +66,7 @@ jobs:
                 $flags = @()
                 if ($check -notin ('view', 'reduce_view')) { $flags += '--strict' }
                 if ($target -eq 'windows-x64' -and $check -in ('matmul', 'reduce')) { $flags += '--mem-stats' }
-                if ($target -eq 'windows-x64' -and $check -in ('linalg', 'npy', 'npy_view')) { $flags += @('--mem-stats', '--mem-debug') }
+                if ($target -eq 'windows-x64' -and $check -in ('linalg', 'npy', 'npy_view', 'join')) { $flags += @('--mem-stats', '--mem-debug') }
                 & $compiler build "${check}_driver.tg" --path $homeDir --release --target $target @flags -o (Join-Path $bundle $name)
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               }
@@ -138,7 +138,8 @@ jobs:
           linalg="bundle/linalg-$DRIVER_TARGET$suffix"
           npy="bundle/npy-$DRIVER_TARGET$suffix"
           npy_view="bundle/npy_view-$DRIVER_TARGET$suffix"
-          chmod +x "$array" "$view" "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view" "$linalg" "$npy" "$npy_view"
+          join="bundle/join-$DRIVER_TARGET$suffix"
+          chmod +x "$array" "$view" "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view" "$linalg" "$npy" "$npy_view" "$join"
           python -m pip install --only-binary=:all: numpy==2.5.5
           python -B tests/check_array.py "$array"
           python -B tests/check_view.py "$view"
@@ -147,6 +148,7 @@ jobs:
           python -B tests/check_matrix.py "$matrix"
           flags=()
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--memory); fi
+          python -B tests/check_join.py "$join" "${flags[@]}"
           python -B tests/check_matmul.py "$matmul" "${flags[@]}"
           python -B tests/check_linalg.py "$linalg" "${flags[@]}"
           python -B tests/check_npy.py "$npy" --view-driver "$npy_view" "${flags[@]}"

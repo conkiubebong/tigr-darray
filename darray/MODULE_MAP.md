@@ -18,6 +18,7 @@ Paths are relative to this folder.
 | `npy.tg`, `npy_view.tg` | Public NPY interchange and reusable float64 indexing metadata |
 | `_npy_buffer.tg`, `_npy_parse.tg`, `_npy_format.tg`, `_npy_f64.tg` | Packed storage, bounded NPY literals, header and payload handling, and native float64 conversion |
 | `_dense.tg` | Owned float64 dense arrays, shape validation, broadcasting and sum |
+| `_join.tg` | Dense concatenation, flattening and stacking with reusable output |
 | `_matrix.tg` | Packed float64 matrices, shared multiplication, transpose and dot product |
 | `_matmul.tg` | Vector promotion, stacked matrix broadcasting, exact-shape output and reusable workspace |
 | `linalg.tg` | Public batched solve, inverse, determinants and reusable LU factors |

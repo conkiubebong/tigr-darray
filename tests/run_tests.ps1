@@ -36,6 +36,8 @@ try {
     $rel = @('--strict', '--release')
     $array = Build 'tests/array_driver.tg' 'array' $rel
     Step 'check_array' { & $Python -B tests/check_array.py $array }
+    $join = Build 'tests/join_driver.tg' 'join' ($rel + '--mem-stats' + '--mem-debug')
+    Step 'check_join' { & $Python -B tests/check_join.py $join --memory }
     $matrix = Build 'tests/matrix_driver.tg' 'matrix' $rel
     Step 'check_matrix' { & $Python -B tests/check_matrix.py $matrix }
     $matmul = Build 'tests/matmul_driver.tg' 'matmul' ($rel + '--mem-stats')

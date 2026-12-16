@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+import sys
+from darray import ArrayF64, concatenate_f64, concatenate_f64_into
+from darray import concatenate_flat_f64, concatenate_flat_f64_into, stack_f64, stack_f64_into
+
+
+def _parts(args: list[str], start: int, count: int) -> list[ArrayF64]:
+    parts: list[ArrayF64] = []
+    at: int = start
+    bits: list[int] = [0, -9223372036854775807 - 1, 4607182418800017408,
+                       9218868437227405312, -4503599627370496, 9221120237041090561, 1]
+    for part in range(count):
+        rank: int = int(args[at])
+        at += 1
+        shape: list[int] = []
+        for j in range(rank):
+            shape.append(int(args[at + j]))
+        at += rank
+        source: ArrayF64 = ArrayF64(shape)
+        if len(source.values) > 0:
+            address: int = mem.address_of(source.values)
+            for j in range(len(source.values)):
+                if j < len(bits):
+                    mem.write_i64(address + j * 8, bits[(j + part) % len(bits)])
+                else:
+                    source.values[j] = float(part * 29 + j * 17 - 40) / 8.0
+        parts.append(source)
+    return parts
+
+
+def _join(mode: str, sources: list[ArrayF64], axis: int) -> ArrayF64:
+    if mode == "stack":
+        return stack_f64(sources, axis)
+    if mode == "flat":
+        return concatenate_flat_f64(sources)
+    return concatenate_f64(sources, axis)
+
+
+def _join_into(mode: str, sources: list[ArrayF64], output: ArrayF64, axis: int) -> None:
+    if mode == "stack":
+        stack_f64_into(sources, output, axis)
+    elif mode == "flat":
+        concatenate_flat_f64_into(sources, output)
+    else:
+        concatenate_f64_into(sources, output, axis)
+
+
+def _report(mode: str, sources: list[ArrayF64], axis: int) -> None:
+    owned: ArrayF64 = _join(mode, sources, axis)
+    output: ArrayF64 = ArrayF64(owned.shape)
+    _join_into(mode, sources, output, axis)
+    print(len(owned.shape))
+    for extent in owned.shape:
+        print(extent)
+    if len(owned.values) == 0:
+        return
+    left: int = mem.address_of(owned.values)
+    right: int = mem.address_of(output.values)
+    for j in range(len(owned.values)):
+        word: int = mem.read_i64(left + j * 8)
+        assert word == mem.read_i64(right + j * 8)
+        print(word)
+
+
+def _check_output() -> None:
+    row: list[int] = [1, 2]
+    empty_shape: list[int] = [0, 2]
+    first: ArrayF64 = ArrayF64(row)
+    first.values[0] = 7.0
+    empty: ArrayF64 = ArrayF64(empty_shape)
+    last: ArrayF64 = ArrayF64(empty_shape)
+    parts: list[ArrayF64] = [empty, first, last]
+    concatenate_f64_into(parts, parts[1])
+    assert parts[1].values[0] == 7.0
+    independent: ArrayF64 = concatenate_f64(parts)
+    independent.values[0] = 9.0
+    independent.shape[0] = 0
+    assert parts[1].shape[0] == 1 and parts[1].values[0] == 7.0
+
+    wrong_shape: list[int] = [2, 1]
+    wrong: ArrayF64 = ArrayF64(wrong_shape)
+    wrong.values[0] = 55.0
+    rejected: bool = False
+    try:
+        concatenate_f64_into(parts, wrong)
+    except ValueError:
+        rejected = True
+    assert rejected and wrong.values[0] == 55.0
+
+    valid: ArrayF64 = ArrayF64(row)
+    corrupt: ArrayF64 = ArrayF64(row)
+    corrupt.values.resize(1)
+    broken: list[ArrayF64] = [valid, corrupt]
+    rejected = False
+    try:
+        concatenate_f64_into(broken, parts[1])
+    except ValueError:
+        rejected = True
+    assert rejected and parts[1].values[0] == 7.0
+
+    # Empty inputs still obey the rank and extent limits. No huge allocation
+    # is needed to exercise overflow in the joined axis.
+    very_wide_shape: list[int] = [0, 134217728]
+    one_column_shape: list[int] = [0, 1]
+    very_wide: ArrayF64 = ArrayF64(very_wide_shape)
+    one_column: ArrayF64 = ArrayF64(one_column_shape)
+    wide: list[ArrayF64] = [very_wide, one_column]
+    rejected = False
+    try:
+        too_wide: ArrayF64 = concatenate_f64(wide, 1)
+    except ValueError:
+        rejected = True
+    assert rejected
+    max_rank_shape: list[int] = []
+    max_rank_shape.resize(64)
+    rank_limit: ArrayF64 = ArrayF64(max_rank_shape)
+    at_limit: list[ArrayF64] = [rank_limit]
+    rejected = False
+    try:
+        too_deep: ArrayF64 = stack_f64(at_limit)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def _memory(rounds: int) -> None:
+    shape: list[int] = [3, 16]
+    out_shape: list[int] = [3, 32]
+    first: ArrayF64 = ArrayF64(shape)
+    second: ArrayF64 = ArrayF64(shape)
+    second.values[47] = 9.0
+    sources: list[ArrayF64] = [first, second]
+    output: ArrayF64 = ArrayF64(out_shape)
+    for j in range(rounds):
+        concatenate_f64_into(sources, output, 1)
+        assert output.values[95] == 9.0
+        owned: ArrayF64 = stack_f64(sources, -1)
+        assert owned.values[95] == 9.0
+    print(rounds)
+
+
+def _run(args: list[str]) -> None:
+    mode: str = args[len(args) - 1]
+    if mode == "check":
+        _check_output()
+        print(1)
+    elif mode == "memory":
+        _memory(int(args[len(args) - 2]))
+    else:
+        start: int = len(args) - 2 - int(args[len(args) - 2])
+        axis: int = int(args[start])
+        sources: list[ArrayF64] = _parts(args, start + 2, int(args[start + 1]))
+        try:
+            _report(mode, sources, axis)
+        except ValueError:
+            print("ValueError")
+
+
+_run(sys.argv)
