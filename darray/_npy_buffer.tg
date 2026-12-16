@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Packed bytes for NPY input and output."""
+import mem
+
+_MAX_NPY_BYTES: int = 1073741824
+
+
+def _npy_ptr(base: int, offset: int) -> int:
+    return int(i64(base).wrapping_add(i64(offset)))
+
+
+class NpyBuffer:
+    """An owned fixed-length byte buffer with eight packed bytes per word."""
+
+    _words: list[float]
+    _size: int
+
+    def __init__(self, size: int = 0) -> None:
+        if size < 0 or size > _MAX_NPY_BYTES:
+            raise ValueError("NPY byte budget exceeded")
+        self._size = size
+        self._words = []
+        self._words.resize((size + 7) // 8)
+
+    def size(self) -> int:
+        """Return the logical byte length."""
+        return self._size
+
+    def _address(self) -> int:
+        if self._size == 0:
+            return 0
+        return mem.address_of(self._words)
+
+    def to_bytes(self) -> list[int]:
+        """Return one integer per byte for use with portable Tigr file I/O."""
+        out: list[int] = []
+        out.resize(self._size)
+        source: int = self._address()
+        for i in range(self._size):
+            out[i] = mem.read_u8(_npy_ptr(source, i))
+        return out
+
+
+def _npy_copy_range(dst: int, src: int, size: int) -> None:
+    # Source and destination ranges belong to distinct, already validated owners.
+    copied: int = 0
+    if ((dst | src) & 7) == 0:
+        bulk: int = size & -32
+        for i in range(0, bulk, 32):
+            source: int = _npy_ptr(src, i)
+            target: int = _npy_ptr(dst, i)
+            mem.write_i64(target, mem.read_i64(source))
+            mem.write_i64(_npy_ptr(target, 8), mem.read_i64(_npy_ptr(source, 8)))
+            mem.write_i64(_npy_ptr(target, 16), mem.read_i64(_npy_ptr(source, 16)))
+            mem.write_i64(_npy_ptr(target, 24), mem.read_i64(_npy_ptr(source, 24)))
+        copied = size & -8
+        for j in range(bulk, copied, 8):
+            mem.write_i64(_npy_ptr(dst, j), mem.read_i64(_npy_ptr(src, j)))
+    for k in range(copied, size):
+        mem.write_u8(_npy_ptr(dst, k), mem.read_u8(_npy_ptr(src, k)))
+
+
+def _pack_npy_bytes(address: int, values: list[int]) -> None:
+    packed: int = 0
+    if ((address & 7) == 0) and len(values) >= 8:
+        base: int = mem.address_of(values)
+        packed = len(values) & -8
+        for i in range(0, packed, 8):
+            at: int = _npy_ptr(base, i * 8)
+            a: int = mem.read_i64(at)
+            b: int = mem.read_i64(_npy_ptr(at, 8))
+            c: int = mem.read_i64(_npy_ptr(at, 16))
+            d: int = mem.read_i64(_npy_ptr(at, 24))
+            e: int = mem.read_i64(_npy_ptr(at, 32))
+            f: int = mem.read_i64(_npy_ptr(at, 40))
+            g: int = mem.read_i64(_npy_ptr(at, 48))
+            h: int = mem.read_i64(_npy_ptr(at, 56))
+            mask: int = a | b | c | d | e | f | g | h
+            if mask < 0 or mask > 255:
+                raise ValueError("NPY buffer value is outside the byte range")
+            mem.write_u32(_npy_ptr(address, i), a | (b << 8) | (c << 16) | (d << 24))
+            mem.write_u32(_npy_ptr(address, i + 4), e | (f << 8) | (g << 16) | (h << 24))
+    for j in range(packed, len(values)):
+        value: int = values[j]
+        if value < 0 or value > 255:
+            raise ValueError("NPY buffer value is outside the byte range")
+        mem.write_u8(_npy_ptr(address, j), value)
+
+
+def npy_buffer(data: list[int]) -> NpyBuffer:
+    """Copy and validate an octet list into packed storage."""
+    result: NpyBuffer = NpyBuffer(len(data))
+    _pack_npy_bytes(result._address(), data)
+    return result

@@ -1,6 +1,6 @@
 # tigr_darray
 
-Native float64 arrays for Tigr: broadcasting, linear solves, matrix products, byte histograms, strided views, stable sorting, insertion search and one-dimensional Fourier transforms. It runs on the DaoMai runtime and has no dependency on Vision, DMIV, NumPy or Rust.
+Native float64 arrays for Tigr: broadcasting, linear solves, matrix products, byte histograms, strided views, stable sorting, insertion search, one-dimensional Fourier transforms and NumPy NPY interchange. It runs on the DaoMai runtime and has no dependency on Vision, DMIV, NumPy or Rust.
 
 ## Install
 
@@ -32,6 +32,7 @@ print(int(sum_f64(grid)))    # 102
 | `darray.view` | strided views over float64 storage | [Views](darray/docs/views.md) |
 | `darray.order` | stable sort, argsort, searchsorted | [Sorting and search](darray/docs/sorting.md) |
 | `darray.fft` | complex and real Fourier transforms | [Fourier transforms](darray/docs/fft.md) |
+| `darray.npy`, `darray.npy_view` | packed NPY interchange, float64 I/O and direct indexing | [NumPy NPY files](darray/docs/npy.md) |
 | `darray.linalg` | square solves, inverses, determinants, reusable LU factors | [Linear algebra](darray/docs/linalg.md) |
 
 Full index: [darray/docs/README.md](darray/docs/README.md). Licence: [MIT](darray/LICENSE-MIT) or [Apache-2.0](darray/LICENSE-APACHE), at your option.

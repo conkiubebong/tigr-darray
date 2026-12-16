@@ -1,5 +1,6 @@
 # tigr_darray documentation
 
+- [NumPy NPY files](npy.md) for packed interchange, float64 I/O and direct indexing.
 - [Install and build](install.md): installation, compiling, ownership modes.
 - [Arrays](arrays.md): `ArrayF64`, broadcasting addition, sum.
 - [Reductions](reductions.md): selected axes, shapes, masks and reusable output.

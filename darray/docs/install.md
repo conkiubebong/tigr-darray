@@ -1,6 +1,6 @@
 # Install and build
 
-DArray v0.3.2 requires DaoMai 0.2.14 or later for native float64 span operations. Install from a project directory on Windows x64 or Linux x64.
+The current release is tested with DaoMai 0.2.20. Install from a project directory on Windows x64 or Linux x64.
 
 ```
 daomai install tigr_darray

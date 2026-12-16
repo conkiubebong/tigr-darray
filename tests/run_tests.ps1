@@ -47,6 +47,9 @@ try {
     }
     $linalg = Build 'tests/linalg_driver.tg' 'linalg' ($rel + '--mem-stats' + '--mem-debug')
     Step 'check_linalg' { & $Python -B tests/check_linalg.py $linalg --memory }
+    $npy = Build 'tests/npy_driver.tg' 'npy' ($rel + '--mem-stats' + '--mem-debug')
+    $npyView = Build 'tests/npy_view_driver.tg' 'npy-view' ($rel + '--mem-stats' + '--mem-debug')
+    Step 'check_npy' { & $Python -B tests/check_npy.py $npy --view-driver $npyView --memory }
     $view = Build 'tests/view_driver.tg' 'view' @('--release')
     Step 'check_view' { & $Python -B tests/check_view.py $view }
     $reduce = Build 'tests/reduce_driver.tg' 'reduce' ($rel + '--mem-stats')

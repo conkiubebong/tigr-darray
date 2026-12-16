@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""NPY header and packed-payload operations."""
+import mem
+from ._dense import _shape_size
+from ._npy_buffer import NpyBuffer, _MAX_NPY_BYTES, _npy_copy_range, _npy_ptr, _pack_npy_bytes
+from ._npy_parse import _NpyCursor, _npy_dtype, _npy_matches, _npy_shape
+
+_NPY_HEADER_LIMIT: int = 10000
+
+
+class NpyHeader:
+    """Metadata for one array, with offsets measured in the source buffer."""
+    shape: list[int]
+    version: int
+    fortran_order: bool
+    item_size: int
+    count: int
+    data_offset: int
+    descriptor_offset: int
+    descriptor_size: int
+
+    def __init__(self) -> None:
+        self.shape = []
+        self.version = 0
+        self.fortran_order = False
+        self.item_size = 0
+        self.count = 0
+        self.data_offset = 0
+        self.descriptor_offset = 0
+        self.descriptor_size = 0
+
+    def data_size(self) -> int:
+        """Return the packed byte length of the payload."""
+        return self.count * self.item_size
+
+    def end_offset(self) -> int:
+        """Return the next offset after the payload."""
+        return self.data_offset + self.data_size()
+
+
+def _npy_utf8(base: int, start: int, end: int) -> None:
+    at: int = start
+    while at < end:
+        head: int = mem.read_u8(_npy_ptr(base, at))
+        at += 1
+        if head >= 128:
+            if head < 194 or head > 244:
+                raise ValueError("invalid UTF-8 in NPY 3.0 header")
+            count: int = 1 if head < 224 else (2 if head < 240 else 3)
+            if count > end - at:
+                raise ValueError("truncated UTF-8 in NPY 3.0 header")
+            first: int = mem.read_u8(_npy_ptr(base, at))
+            if (head == 224 and first < 160) or (head == 237 and first > 159):
+                raise ValueError("invalid UTF-8 in NPY 3.0 header")
+            if (head == 240 and first < 144) or (head == 244 and first > 143):
+                raise ValueError("invalid UTF-8 in NPY 3.0 header")
+            for i in range(count):
+                byte: int = mem.read_u8(_npy_ptr(base, at + i))
+                if byte < 128 or byte > 191:
+                    raise ValueError("invalid UTF-8 in NPY 3.0 header")
+            at += count
+
+
+def _npy_version(base: int, offset: int, remaining: int) -> int:
+    if remaining < 10 or mem.read_u8(_npy_ptr(base, offset)) != 147:
+        raise ValueError("invalid NPY magic")
+    if not _npy_matches(base, offset + 1, offset + 6, "NUMPY"):
+        raise ValueError("invalid NPY magic")
+    version: int = mem.read_u8(_npy_ptr(base, offset + 6))
+    if version < 1 or version > 3 or mem.read_u8(_npy_ptr(base, offset + 7)) != 0:
+        raise ValueError("unsupported NPY version")
+    if version > 1 and remaining < 12:
+        raise ValueError("truncated NPY header length")
+    return version
+
+
+def _npy_order(base: int, cursor: _NpyCursor) -> bool:
+    cursor.space(base)
+    if cursor.end - cursor.at >= 4 and _npy_matches(base, cursor.at, cursor.at + 4, "True"):
+        cursor.at += 4
+        return True
+    if cursor.end - cursor.at >= 5 and _npy_matches(base, cursor.at, cursor.at + 5, "False"):
+        cursor.at += 5
+        return False
+    raise ValueError("invalid NPY fortran_order")
+
+
+def _npy_read_fields(base: int, cursor: _NpyCursor, header: NpyHeader) -> None:
+    seen: int = 0
+    cursor.expect(base, 123)
+    for i in range(3):
+        name: int = cursor.quoted(base)
+        end: int = cursor.at - 1
+        cursor.expect(base, 58)
+        field: int = 0
+        if _npy_matches(base, name, end, "descr"):
+            field = 1
+        elif _npy_matches(base, name, end, "fortran_order"):
+            field = 2
+        elif _npy_matches(base, name, end, "shape"):
+            field = 4
+        if field == 0 or (seen & field) != 0:
+            raise ValueError("invalid or duplicate NPY header key")
+        seen |= field
+        if field == 1:
+            cursor.space(base)
+            header.descriptor_offset = cursor.at
+            header.item_size = _npy_dtype(base, cursor, 0)
+            header.descriptor_size = cursor.at - header.descriptor_offset
+        elif field == 2:
+            header.fortran_order = _npy_order(base, cursor)
+        else:
+            _npy_shape(base, cursor, header.shape)
+        if i < 2:
+            cursor.expect(base, 44)
+    cursor.take(base, 44)
+    cursor.expect(base, 125)
+    cursor.space(base)
+    if cursor.at != cursor.end:
+        raise ValueError("invalid trailing NPY header text")
+
+
+def inspect_npy(data: NpyBuffer, offset: int = 0,
+                max_header_size: int = _NPY_HEADER_LIMIT) -> NpyHeader:
+    """Validate one NPY array and locate its packed data without copying it."""
+    remaining: int = data.size() - offset if offset >= 0 else -1
+    if remaining < 0 or max_header_size < 0:
+        raise ValueError("invalid NPY read offset or header size limit")
+    base: int = data._address()
+    version: int = _npy_version(base, offset, remaining)
+    prefix: int = 10 if version == 1 else 12
+    at: int = offset + 8
+    size: int = mem.read_u8(_npy_ptr(base, at)) | (mem.read_u8(_npy_ptr(base, at + 1)) << 8)
+    if version > 1:
+        size |= (mem.read_u8(_npy_ptr(base, at + 2)) << 16) | (mem.read_u8(_npy_ptr(base, at + 3)) << 24)
+    if size == 0 or size > remaining - prefix:
+        raise ValueError("truncated NPY header")
+    if size > max_header_size:
+        raise ValueError("NPY header exceeds the permitted size")
+    start: int = offset + prefix
+    end: int = start + size
+    if mem.read_u8(_npy_ptr(base, end - 1)) != 10:
+        raise ValueError("NPY header must end with a newline")
+    if version == 3:
+        _npy_utf8(base, start, end)
+    header: NpyHeader = NpyHeader()
+    cursor: _NpyCursor = _NpyCursor(start, end)
+    _npy_read_fields(base, cursor, header)
+    header.version = version
+    header.count = _shape_size(header.shape)
+    header.data_offset = end
+    if header.data_size() > data.size() - end:
+        raise ValueError("truncated NPY array data")
+    return header
+
+
+def npy_payload(data: NpyBuffer, offset: int = 0,
+                max_header_size: int = _NPY_HEADER_LIMIT) -> NpyBuffer:
+    """Copy the packed payload while preserving the file's order and dtype bits."""
+    header: NpyHeader = inspect_npy(data, offset, max_header_size)
+    size: int = header.data_size()
+    out: NpyBuffer = NpyBuffer(size)
+    if size != 0:
+        if (header.data_offset & 7) == 0:
+            out._words.copy_from(data._words, header.data_offset // 8, 0, (size + 7) // 8)
+        else:
+            _npy_copy_range(out._address(), _npy_ptr(data._address(), header.data_offset), size)
+    return out
+
+
+def npy_descriptor(data: NpyBuffer, offset: int = 0,
+                   max_header_size: int = _NPY_HEADER_LIMIT) -> list[int]:
+    """Copy the original Python dtype literal, including its version-specific encoding."""
+    header: NpyHeader = inspect_npy(data, offset, max_header_size)
+    out: list[int] = []
+    out.resize(header.descriptor_size)
+    base: int = data._address()
+    for i in range(header.descriptor_size):
+        out[i] = mem.read_u8(_npy_ptr(base, header.descriptor_offset + i))
+    return out
+
+
+def _npy_append_text(out: list[int], text: str) -> None:
+    for i in range(len(text)):
+        out.append(ord(text[i]))
+
+
+def _npy_encode_header(shape: list[int], descriptor: list[int], fortran_order: bool) -> list[int]:
+    header: list[int] = []
+    _npy_append_text(header, "{'descr': ")
+    header.extend(descriptor)
+    _npy_append_text(header, ", 'fortran_order': True" if fortran_order else ", 'fortran_order': False")
+    _npy_append_text(header, ", 'shape': (")
+    for i in range(len(shape)):
+        if i != 0:
+            _npy_append_text(header, ", ")
+        _npy_append_text(header, str(shape[i]))
+    if len(shape) == 1:
+        header.append(44)
+    _npy_append_text(header, "), }")
+    return header
+
+
+def _npy_encoded_size(prefix: int, content: int) -> int:
+    # Leave room for a newline and align the payload for native views.
+    return ((prefix + content + 1 + 63) & -64) - prefix
+
+
+def _npy_encoded_prefix(shape: list[int], descriptor: list[int], fortran_order: bool,
+                        version: int, payload_size: int) -> NpyBuffer:
+    if version < 0 or version > 3:
+        raise ValueError("unsupported NPY write version")
+    header: list[int] = _npy_encode_header(shape, descriptor, fortran_order)
+    major: int = version
+    if major == 0:
+        major = 1 if _npy_encoded_size(10, len(header)) <= 65535 else 2
+    prefix: int = 10 if major == 1 else 12
+    size: int = _npy_encoded_size(prefix, len(header))
+    if major == 1 and size > 65535:
+        raise ValueError("NPY 1.0 header is too large")
+    if payload_size > _MAX_NPY_BYTES - prefix - size:
+        raise ValueError("NPY file exceeds the byte budget")
+    output: NpyBuffer = NpyBuffer(prefix + size + payload_size)
+    base: int = output._address()
+    mem.write_u32(base, 0x4d554e93)
+    mem.write_u16(_npy_ptr(base, 4), 0x5950)
+    mem.write_u8(_npy_ptr(base, 6), major)
+    for i in range(prefix - 8):
+        mem.write_u8(_npy_ptr(base, 8 + i), (size >> (8 * i)) & 255)
+    _pack_npy_bytes(_npy_ptr(base, prefix), header)
+    for i in range(len(header), size - 1):
+        mem.write_u8(_npy_ptr(base, prefix + i), 32)
+    mem.write_u8(_npy_ptr(base, prefix + size - 1), 10)
+    if major == 3:
+        _npy_utf8(base, prefix, prefix + size)
+    return output
+
+
+def encode_npy(payload: NpyBuffer, shape: list[int], descriptor: list[int],
+               fortran_order: bool = False, version: int = 0) -> NpyBuffer:
+    """Write a complete NPY array around a packed payload in its existing order."""
+    count: int = _shape_size(shape)
+    literal: NpyBuffer = NpyBuffer(len(descriptor))
+    base: int = literal._address()
+    _pack_npy_bytes(base, descriptor)
+    cursor: _NpyCursor = _NpyCursor(0, len(descriptor))
+    item_size: int = _npy_dtype(base, cursor, 0)
+    cursor.space(base)
+    if cursor.at != cursor.end or item_size * count != payload.size():
+        raise ValueError("NPY dtype and shape do not match the supplied payload")
+    out: NpyBuffer = _npy_encoded_prefix(shape, descriptor, fortran_order, version, payload.size())
+    if payload.size() != 0:
+        start: int = (out.size() - payload.size()) // 8
+        words: int = (payload.size() + 7) // 8
+        out._words.copy_from(payload._words, 0, start, words)
+    return out

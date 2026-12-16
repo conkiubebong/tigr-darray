@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Lossless binary64 interchange between DArray and NumPy's NPY format."""
+import fs
+import mem
+
+from ._dense import ArrayF64, _check
+from ._npy_buffer import NpyBuffer, _npy_copy_range, _npy_ptr, npy_buffer
+from ._npy_parse import _npy_matches
+from ._npy_format import NpyHeader, _NPY_HEADER_LIMIT, _npy_encoded_prefix, inspect_npy
+
+
+def _npy_swap32(word: int) -> int:
+    return (((word & 255) << 24) | ((word & 65280) << 8)
+            | ((word >> 8) & 65280) | (word >> 24))
+
+
+def _npy_copy_item(source: int, target: int, mode: int) -> None:
+    if mode == 0:
+        mem.write_i64(target, mem.read_i64(source))
+    elif mode == 1:
+        high: int = mem.read_u32(source)
+        low: int = mem.read_u32(_npy_ptr(source, 4))
+        mem.write_u32(target, _npy_swap32(low))
+        mem.write_u32(_npy_ptr(target, 4), _npy_swap32(high))
+    elif mode == 2:
+        _npy_copy_range(target, source, 8)
+    else:
+        for i in range(8):
+            mem.write_u8(_npy_ptr(target, i), mem.read_u8(_npy_ptr(source, 7 - i)))
+
+
+def _npy_transpose(source: int, target: int, rows: int, cols: int, mode: int) -> None:
+    if mode == 0:
+        for row_tile in range(0, rows, 32):
+            for col_tile in range(0, cols, 32):
+                row_end: int = min(rows, row_tile + 32)
+                col_end: int = min(cols, col_tile + 32)
+                for row in range(row_tile, row_end):
+                    src: int = _npy_ptr(source, 8 * (row * cols + col_tile))
+                    dst: int = _npy_ptr(target, 8 * (col_tile * rows + row))
+                    for col in range(col_tile, col_end):
+                        mem.write_i64(dst, mem.read_i64(src))
+                        src = _npy_ptr(src, 8)
+                        dst = _npy_ptr(dst, 8 * rows)
+    else:
+        for i in range(rows):
+            for j in range(cols):
+                _npy_copy_item(_npy_ptr(source, 8 * (i * cols + j)),
+                               _npy_ptr(target, 8 * (j * rows + i)), mode)
+
+
+def _npy_reorder(source: int, target: int, shape: list[int], count: int,
+                 to_fortran: bool, mode: int) -> None:
+    rank: int = len(shape)
+    if rank == 2:
+        rows: int = shape[0] if to_fortran else shape[1]
+        cols: int = shape[1] if to_fortran else shape[0]
+        _npy_transpose(source, target, rows, cols, mode)
+        return
+    strides: list[int] = []
+    strides.resize(rank)
+    positions: list[int] = []
+    positions.resize(rank)
+    step: int = 8
+    for i in range(rank):
+        strides[i] = step
+        step *= shape[i]
+    column_major: int = 0
+    for cell in range(count):
+        row_major: int = cell * 8
+        src: int = row_major if to_fortran else column_major
+        dst: int = column_major if to_fortran else row_major
+        _npy_copy_item(_npy_ptr(source, src), _npy_ptr(target, dst), mode)
+        for axis in range(rank - 1, -1, -1):
+            positions[axis] += 1
+            column_major += strides[axis]
+            if positions[axis] < shape[axis]:
+                break
+            positions[axis] = 0
+            column_major -= strides[axis] * shape[axis]
+
+
+def _npy_needs_reorder(shape: list[int], fortran_order: bool) -> bool:
+    if not fortran_order:
+        return False
+    nonsingleton: int = 0
+    for extent in shape:
+        if extent > 1:
+            nonsingleton += 1
+            if nonsingleton == 2:
+                return True
+    return False
+
+
+def _npy_transfer(source: int, target: int, shape: list[int], count: int,
+                  reorder: bool, to_fortran: bool, big_endian: bool) -> None:
+    # The supported compiler hosts are little-endian.
+    if not reorder and not big_endian:
+        _npy_copy_range(target, source, count * 8)
+        return
+    if reorder and ((source | target) & 7) == 0 and not big_endian:
+        _npy_reorder(source, target, shape, count, to_fortran, 0)
+        return
+    if not reorder and ((source | target) & 3) == 0:
+        for i in range(0, count * 8, 8):
+            src: int = _npy_ptr(source, i)
+            dst: int = _npy_ptr(target, i)
+            mem.write_u32(dst, _npy_swap32(mem.read_u32(_npy_ptr(src, 4))))
+            mem.write_u32(_npy_ptr(dst, 4), _npy_swap32(mem.read_u32(src)))
+        return
+    mode: int = 3 if big_endian else 2
+    if big_endian and ((source | target) & 3) == 0:
+        mode = 1
+    if reorder:
+        _npy_reorder(source, target, shape, count, to_fortran, mode)
+    else:
+        for j in range(0, count * 8, 8):
+            _npy_copy_item(_npy_ptr(source, j), _npy_ptr(target, j), mode)
+
+
+def _npy_big_endian(data: NpyBuffer, header: NpyHeader) -> bool:
+    start: int = header.descriptor_offset + 1
+    if header.item_size == 8 and header.descriptor_size == 5:
+        base: int = data._address()
+        if _npy_matches(base, start, start + 3, ">f8"):
+            return True
+        if _npy_matches(base, start, start + 3, "<f8") or _npy_matches(base, start, start + 3, "=f8"):
+            return False
+    raise ValueError("expected a plain float64 NPY dtype")
+
+
+def _npy_fill_array(data: NpyBuffer, header: NpyHeader, values: list[float], big: bool) -> None:
+    if header.count == 0:
+        return
+    reorder: bool = _npy_needs_reorder(header.shape, header.fortran_order)
+    if not reorder and not big and (header.data_offset & 7) == 0:
+        values.copy_from(data._words, header.data_offset // 8, 0, header.count)
+    else:
+        source: int = _npy_ptr(data._address(), header.data_offset)
+        _npy_transfer(source, mem.address_of(values), header.shape, header.count, reorder, False, big)
+
+
+def decode_npy_f64(data: NpyBuffer, offset: int = 0,
+                   max_header_size: int = _NPY_HEADER_LIMIT) -> ArrayF64:
+    """Decode a complete plain binary64 NPY array into row-major storage."""
+    header: NpyHeader = inspect_npy(data, offset, max_header_size)
+    big: bool = _npy_big_endian(data, header)
+    result: ArrayF64 = ArrayF64(header.shape)
+    _npy_fill_array(data, header, result.values, big)
+    return result
+
+
+def decode_npy_f64_into(data: NpyBuffer, target: ArrayF64, offset: int = 0,
+                        max_header_size: int = _NPY_HEADER_LIMIT) -> None:
+    """Reuse an equally shaped array after validating metadata and payload."""
+    header: NpyHeader = inspect_npy(data, offset, max_header_size)
+    big: bool = _npy_big_endian(data, header)
+    _check(target)
+    if len(header.shape) != len(target.shape):
+        raise ValueError("NPY shape does not match the destination")
+    for axis in range(len(header.shape)):
+        if header.shape[axis] != target.shape[axis]:
+            raise ValueError("NPY shape does not match the destination")
+    _npy_fill_array(data, header, target.values, big)
+
+
+def encode_npy_f64(source: ArrayF64, fortran_order: bool = False,
+                   big_endian: bool = False, version: int = 0) -> NpyBuffer:
+    """Encode an array with explicit order and binary64 byte order."""
+    _check(source)
+    descriptor: list[int] = [39, 62 if big_endian else 60, 102, 56, 39]
+    count: int = len(source.values)
+    out: NpyBuffer = _npy_encoded_prefix(source.shape, descriptor, fortran_order, version, count * 8)
+    if count != 0:
+        start: int = out.size() - count * 8
+        reorder: bool = _npy_needs_reorder(source.shape, fortran_order)
+        if not reorder and not big_endian:
+            out._words.copy_from(source.values, 0, start // 8, count)
+        else:
+            target: int = _npy_ptr(out._address(), start)
+            _npy_transfer(mem.address_of(source.values), target, source.shape, count,
+                          reorder, True, big_endian)
+    return out
+
+
+def load_npy_f64(path: str, max_header_size: int = _NPY_HEADER_LIMIT) -> ArrayF64:
+    """Read a local plain binary64 NPY file into a row-major array."""
+    octets: list[int] = fs.read_bytes(path)
+    data: NpyBuffer = npy_buffer(octets)
+    return decode_npy_f64(data, 0, max_header_size)
+
+
+def save_npy_f64(path: str, source: ArrayF64, fortran_order: bool = False,
+                 big_endian: bool = False, version: int = 0) -> None:
+    """Write a local NPY file, appending .npy when the path lacks that suffix."""
+    data: NpyBuffer = encode_npy_f64(source, fortran_order, big_endian, version)
+    filename: str = path if path.endswith(".npy") else path + ".npy"
+    octets: list[int] = data.to_bytes()
+    fs.write_bytes(filename, octets)

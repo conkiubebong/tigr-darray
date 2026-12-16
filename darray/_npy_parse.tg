@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Recognize NPY header literals without evaluating Python expressions."""
+import mem
+from ._dense import _MAX_ELEMENTS, _MAX_RANK, _shape_size
+from ._npy_buffer import _MAX_NPY_BYTES, _npy_ptr
+
+_MAX_DTYPE_DEPTH: int = 32
+
+
+class _NpyCursor:
+    at: int
+    end: int
+
+    def __init__(self, at: int, end: int) -> None:
+        self.at = at
+        self.end = end
+
+    def peek(self, base: int) -> int:
+        if self.at >= self.end:
+            return -1
+        return mem.read_u8(_npy_ptr(base, self.at))
+
+    def space(self, base: int) -> None:
+        code: int = self.peek(base)
+        while code == 32 or code == 9 or code == 10 or code == 13:
+            self.at += 1
+            code = self.peek(base)
+
+    def take(self, base: int, code: int) -> bool:
+        self.space(base)
+        if self.peek(base) != code:
+            return False
+        self.at += 1
+        return True
+
+    def expect(self, base: int, code: int) -> None:
+        if not self.take(base, code):
+            raise ValueError("invalid NPY header literal")
+
+    def quoted(self, base: int) -> int:
+        self.space(base)
+        quote: int = self.peek(base)
+        if quote != 39 and quote != 34:
+            raise ValueError("expected a quoted NPY literal")
+        self.at += 1
+        start: int = self.at
+        while self.at < self.end:
+            code: int = self.peek(base)
+            self.at += 1
+            if code == quote:
+                return start
+            if code < 32:
+                raise ValueError("invalid character in NPY string literal")
+            if code == 92:
+                if self.at == self.end or self.peek(base) < 32:
+                    raise ValueError("invalid escape in NPY string literal")
+                self.at += 1
+        raise ValueError("unterminated NPY string literal")
+
+
+def _npy_matches(base: int, at: int, end: int, text: str) -> bool:
+    if end - at != len(text):
+        return False
+    for i in range(len(text)):
+        if mem.read_u8(_npy_ptr(base, at + i)) != ord(text[i]):
+            return False
+    return True
+
+
+def _npy_decimal(base: int, cursor: _NpyCursor, limit: int) -> int:
+    digit: int = cursor.peek(base) - 48
+    if digit < 0 or digit > 9:
+        raise ValueError("expected a nonnegative NPY integer")
+    value: int = 0
+    while digit >= 0 and digit <= 9:
+        if value > (limit - digit) // 10:
+            raise ValueError("NPY integer exceeds its size limit")
+        value = value * 10 + digit
+        cursor.at += 1
+        digit = cursor.peek(base) - 48
+    return value
+
+
+def _npy_shape(base: int, cursor: _NpyCursor, shape: list[int]) -> None:
+    cursor.expect(base, 40)
+    if cursor.take(base, 41):
+        return
+    while True:
+        cursor.space(base)
+        if len(shape) == _MAX_RANK:
+            raise ValueError("NPY shape exceeds the maximum rank")
+        extent: int = _npy_decimal(base, cursor, _MAX_ELEMENTS)
+        shape.append(extent)
+        if not cursor.take(base, 44):
+            if len(shape) == 1:
+                raise ValueError("expected a one-element NPY shape tuple")
+            cursor.expect(base, 41)
+            return
+        if cursor.take(base, 41):
+            return
+
+
+def _npy_time_unit(base: int, cursor: _NpyCursor, end: int) -> None:
+    if cursor.peek(base) != 91:
+        raise ValueError("invalid NPY time dtype")
+    cursor.at += 1
+    code: int = cursor.peek(base)
+    if code >= 48 and code <= 57:
+        multiplier: int = _npy_decimal(base, cursor, 2147483647)
+        if multiplier == 0:
+            raise ValueError("invalid NPY time unit multiplier")
+    a: int = cursor.peek(base)
+    cursor.at += 1
+    b: int = cursor.peek(base)
+    if b == 115 and (a == 109 or a == 117 or a == 110 or a == 112 or a == 102 or a == 97):
+        cursor.at += 1
+    elif a != 89 and a != 77 and a != 87 and a != 68 and a != 104 and a != 109 and a != 115:
+        raise ValueError("invalid NPY time unit")
+    if cursor.peek(base) != 93 or cursor.at + 1 != end:
+        raise ValueError("invalid NPY time dtype")
+
+
+def _npy_scalar_size(base: int, start: int, end: int) -> int:
+    cursor: _NpyCursor = _NpyCursor(start, end)
+    endian: int = cursor.peek(base)
+    if endian != 60 and endian != 62 and endian != 61 and endian != 124:
+        raise ValueError("unsupported NPY dtype byte order")
+    cursor.at += 1
+    kind: int = cursor.peek(base)
+    cursor.at += 1
+    if kind == 79:
+        raise ValueError("NPY object dtypes require pickle")
+    width: int = _npy_decimal(base, cursor, _MAX_NPY_BYTES)
+    if cursor.at != end:
+        if kind != 109 and kind != 77:
+            raise ValueError("unsupported NPY scalar descriptor")
+        _npy_time_unit(base, cursor, end)
+    # Canonical NumPy scalar descriptor kinds. Unicode widths are code points.
+    if kind == 85:
+        if width > _MAX_NPY_BYTES // 4 or endian == 124:
+            raise ValueError("invalid NPY Unicode dtype")
+        return width * 4
+    if kind == 83 or kind == 86:
+        return width
+    if kind == 98:
+        if width == 1:
+            return width
+    elif kind == 105 or kind == 117:
+        if width == 1 or width == 2 or width == 4 or width == 8:
+            return width
+    elif kind == 102:
+        if width == 2 or width == 4 or width == 8 or width == 12 or width == 16:
+            return width
+    elif kind == 99:
+        if width == 8 or width == 16 or width == 24 or width == 32:
+            return width
+    elif kind == 109 or kind == 77:
+        if width == 8:
+            return width
+    raise ValueError("unsupported NPY scalar dtype")
+
+
+def _npy_field(base: int, cursor: _NpyCursor, depth: int) -> int:
+    cursor.expect(base, 40)
+    if cursor.take(base, 40):
+        cursor.quoted(base)
+        cursor.expect(base, 44)
+        cursor.quoted(base)
+        cursor.take(base, 44)
+        cursor.expect(base, 41)
+    else:
+        cursor.quoted(base)
+    cursor.expect(base, 44)
+    width: int = _npy_dtype(base, cursor, depth)
+    if cursor.take(base, 44):
+        if cursor.take(base, 41):
+            return width
+        shape: list[int] = []
+        _npy_shape(base, cursor, shape)
+        count: int = _shape_size(shape)
+        if width != 0 and count > _MAX_NPY_BYTES // width:
+            raise ValueError("NPY subarray exceeds the byte limit")
+        width *= count
+        cursor.take(base, 44)
+    cursor.expect(base, 41)
+    return width
+
+
+def _npy_dtype(base: int, cursor: _NpyCursor, depth: int) -> int:
+    if depth >= _MAX_DTYPE_DEPTH:
+        raise ValueError("NPY dtype exceeds the maximum nesting depth")
+    if not cursor.take(base, 91):
+        start: int = cursor.quoted(base)
+        return _npy_scalar_size(base, start, cursor.at - 1)
+    width: int = 0
+    if cursor.take(base, 93):
+        return width
+    while True:
+        field: int = _npy_field(base, cursor, depth + 1)
+        if field > _MAX_NPY_BYTES - width:
+            raise ValueError("NPY record exceeds the byte limit")
+        width += field
+        if not cursor.take(base, 44):
+            cursor.expect(base, 93)
+            return width
+        if cursor.take(base, 93):
+            return width

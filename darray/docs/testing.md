@@ -6,6 +6,7 @@ Each check has a consumer driver to compile first, then a Python script that run
 
 | Driver | Build flags | Run |
 |---|---|---|
+| `tests/npy_driver.tg`, `tests/npy_view_driver.tg` | `--path . --strict --release` | `python tests/check_npy.py ./npy-driver --view-driver ./npy-view-driver` |
 | `tests/array_driver.tg` | `--path . --strict --release` | `python tests/check_array.py ./array-driver` |
 | `tests/matrix_driver.tg` | `--path . --strict --release` | `python tests/check_matrix.py ./matrix-driver` |
 | `tests/matmul_driver.tg` | `--path . --strict --release` | `python tests/check_matmul.py ./matmul-driver` |

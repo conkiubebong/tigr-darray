@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 6d53f82fd326f6cfd8f8fb0abe2b8a39520b0117
+  TIGR_REVISION: 011b19b0f089457421b96ef27a0c19136e734ff4
 
 jobs:
   build:
@@ -32,18 +32,18 @@ jobs:
         run: |
           $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.19'
-          Invoke-WebRequest "$release/tigr-v0.2.19-windows-x64-embeddable.zip" -OutFile $seed
-          if ((Get-FileHash $seed).Hash -ne '42D1AB300D2EBFE5A2072EBAFB0150AF125DB81DC00852173F6184A812E9CC9E') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.20'
+          Invoke-WebRequest "$release/tigr-v0.2.20-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne '0BD6A861D27FC5AEC4C5B81470A013CFE2A490D5BCEBEA93A6A2E83276B4F145') {
             throw 'DaoMai archive checksum mismatch'
           }
           Expand-Archive $seed $homeDir
           $compiler = Join-Path $homeDir 'daomai.exe'
           $digest = (Get-FileHash $compiler).Hash
-          if ($digest -ne '5ECD3C40CA22876C48FBB4A51E9E1A75F697C3B4D4EF19E6515DFA1D0D055104') {
+          if ($digest -ne 'BA23779BFD94DA780272BA5860D92A4B42EDD892AB488E134023804537974418') {
             throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai v0.2.19 revision $env:TIGR_REVISION SHA-256 $digest"
+          Write-Host "DaoMai v0.2.20 revision $env:TIGR_REVISION SHA-256 $digest"
 
           $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
           $null = New-Item -ItemType Directory -Path $bundle
@@ -55,7 +55,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $consumer = Join-Path $env:RUNNER_TEMP 'consumer'
           Expand-Archive $archive "$consumer/modules"
-          $checks = @('array', 'view', 'order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view', 'linalg')
+          $checks = @('array', 'view', 'order', 'fft', 'matrix', 'matmul', 'reduce', 'reduce_view', 'linalg', 'npy', 'npy_view')
           foreach ($check in $checks) { Copy-Item "tests/${check}_driver.tg" $consumer }
           Push-Location $consumer
           try {
@@ -66,7 +66,7 @@ jobs:
                 $flags = @()
                 if ($check -notin ('view', 'reduce_view')) { $flags += '--strict' }
                 if ($target -eq 'windows-x64' -and $check -in ('matmul', 'reduce')) { $flags += '--mem-stats' }
-                if ($target -eq 'windows-x64' -and $check -eq 'linalg') { $flags += @('--mem-stats', '--mem-debug') }
+                if ($target -eq 'windows-x64' -and $check -in ('linalg', 'npy', 'npy_view')) { $flags += @('--mem-stats', '--mem-debug') }
                 & $compiler build "${check}_driver.tg" --path $homeDir --release --target $target @flags -o (Join-Path $bundle $name)
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               }
@@ -136,7 +136,9 @@ jobs:
           reduce="bundle/reduce-$DRIVER_TARGET$suffix"
           reduce_view="bundle/reduce_view-$DRIVER_TARGET$suffix"
           linalg="bundle/linalg-$DRIVER_TARGET$suffix"
-          chmod +x "$array" "$view" "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view" "$linalg"
+          npy="bundle/npy-$DRIVER_TARGET$suffix"
+          npy_view="bundle/npy_view-$DRIVER_TARGET$suffix"
+          chmod +x "$array" "$view" "$order" "$fft" "$matrix" "$matmul" "$reduce" "$reduce_view" "$linalg" "$npy" "$npy_view"
           python -m pip install --only-binary=:all: numpy==2.5.5
           python -B tests/check_array.py "$array"
           python -B tests/check_view.py "$view"
@@ -147,6 +149,7 @@ jobs:
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--memory); fi
           python -B tests/check_matmul.py "$matmul" "${flags[@]}"
           python -B tests/check_linalg.py "$linalg" "${flags[@]}"
+          python -B tests/check_npy.py "$npy" --view-driver "$npy_view" "${flags[@]}"
           flags=()
           if [[ "$DRIVER_TARGET" == windows-x64 ]]; then flags+=(--mem-driver "$reduce"); fi
           python -B tests/check_reduce.py "$reduce" "${flags[@]}"
@@ -191,5 +194,5 @@ jobs:
           gh release download "$tag" --pattern "$asset" --dir downloaded
           printf '%s  %s\n' "$expected" "downloaded/$asset" | sha256sum -c -
           if [[ "$draft" == true ]]; then
-            gh release edit "$tag" --draft=false --latest
+            gh release edit "$tag" --draft=false --prerelease --latest=false
           fi

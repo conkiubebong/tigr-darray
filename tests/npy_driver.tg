@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+import sys
+
+from darray import ArrayF64, array_f64
+from darray.npy import NpyBuffer, NpyHeader, decode_npy_f64, decode_npy_f64_into, encode_npy
+from darray.npy import encode_npy_f64, inspect_npy, load_npy_f64, npy_buffer, npy_descriptor, npy_payload, save_npy_f64
+
+
+def read_buffer(path: str) -> NpyBuffer:
+    data: list[int] = fs.read_bytes(path)
+    return npy_buffer(data)
+
+
+def write_buffer(path: str, data: NpyBuffer) -> None:
+    out: list[int] = data.to_bytes()
+    fs.write_bytes(path, out)
+
+
+def inspect_path(path: str, offset: int, limit: int) -> None:
+    data: NpyBuffer = read_buffer(path)
+    info: NpyHeader = inspect_npy(data, offset, limit)
+    print(info.version, info.fortran_order, info.item_size, info.count, info.data_offset, info.data_size(), info.shape)
+
+
+def raw_roundtrip(source: str, dest: str, offset: int, limit: int) -> None:
+    data: NpyBuffer = read_buffer(source)
+    info: NpyHeader = inspect_npy(data, offset, limit)
+    descriptor: list[int] = npy_descriptor(data, offset, limit)
+    payload: NpyBuffer = npy_payload(data, offset, limit)
+    out: NpyBuffer = encode_npy(payload, info.shape, descriptor, info.fortran_order, info.version)
+    write_buffer(dest, out)
+
+
+def float_roundtrip(source: str, dest: str, offset: int, order: bool, big: bool, version: int) -> None:
+    data: NpyBuffer = read_buffer(source)
+    info: NpyHeader = inspect_npy(data, offset)
+    values: ArrayF64 = ArrayF64(info.shape)
+    decode_npy_f64_into(data, values, offset)
+    out: NpyBuffer = encode_npy_f64(values, order, big, version)
+    write_buffer(dest, out)
+
+
+def file_roundtrip(source: str, dest: str) -> None:
+    values: ArrayF64 = load_npy_f64(source)
+    save_npy_f64(dest, values)
+
+
+def reject_decode(data: NpyBuffer, into: ArrayF64) -> bool:
+    try:
+        decode_npy_f64_into(data, into)
+    except ValueError:
+        return True
+    return False
+
+
+def reject_budget(data: NpyBuffer) -> bool:
+    try:
+        unused: NpyHeader = inspect_npy(data, 0, 1)
+    except ValueError:
+        return True
+    return False
+
+
+def memory_round(data: NpyBuffer, damaged: NpyBuffer, into: ArrayF64) -> None:
+    out: ArrayF64 = decode_npy_f64(data)
+    assert out.values[0] == 1.5 and out.values[5] == -6.0
+    decode_npy_f64_into(data, into)
+    assert into.values[1] == -0.125 and into.values[4] == 5.25
+    assert reject_budget(data)
+    assert reject_decode(damaged, into)
+    assert into.values[1] == -0.125 and into.values[4] == 5.25
+
+
+def memory_check(rounds: int) -> None:
+    source: ArrayF64 = array_f64([2, 3], [1.5, -0.125, 3.0, -4.0, 5.25, -6.0])
+    data: NpyBuffer = encode_npy_f64(source, True, True, 3)
+    buffer: list[int] = data.to_bytes()
+    buffer.resize(len(buffer) - 1)
+    damaged: NpyBuffer = npy_buffer(buffer)
+    target: ArrayF64 = ArrayF64(source.shape)
+    for i in range(rounds + 1):
+        memory_round(data, damaged, target)
+    print("PASS NPY memory and rejected writes")
+
+
+def main(args: list[str]) -> None:
+    n: int = len(args)
+    start: int = 0
+    if n > 0 and args[0] != "inspect" and args[0] != "raw" and args[0] != "f64" and args[0] != "file" and args[0] != "memory":
+        start = 1
+    try:
+        command: str = args[start]
+        if command == "inspect":
+            inspect_path(args[start + 1], int(args[start + 2]), int(args[start + 3]))
+        elif command == "raw":
+            raw_roundtrip(args[start + 1], args[start + 2], int(args[start + 3]), int(args[start + 4]))
+        elif command == "f64":
+            float_roundtrip(args[start + 1], args[start + 2], int(args[start + 3]), args[start + 4] == "F",
+                            args[start + 5] == "big", int(args[start + 6]))
+        elif command == "file":
+            file_roundtrip(args[start + 1], args[start + 2])
+        elif command == "memory":
+            memory_check(int(args[start + 1]))
+        else:
+            raise ValueError("unknown NPY driver command")
+    except ValueError as error:
+        eprint("NPY: " + str(error))
+        sys.exit(1)
+
+
+main(sys.argv)

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Read individual values directly from a packed NPY buffer."""
+import mem
+
+from ._dense import _shape_size
+from .npy import NpyBuffer, NpyHeader, inspect_npy
+from ._npy_buffer import _npy_ptr
+from ._npy_format import _NPY_HEADER_LIMIT
+from ._npy_f64 import _npy_big_endian
+
+
+class NpyReadPlanF64:
+    """Reusable indexing metadata for a packed little-endian float64 payload."""
+    _shape: list[int]
+    _strides: list[int]
+    _offset: int
+    _end: int
+    _count: int
+
+    def __init__(self, shape: list[int], start: int, end: int, count: int, fortran_order: bool) -> None:
+        if start < 0 or (start & 7) != 0 or end < start or count != _shape_size(shape) or end - start != count * 8:
+            raise ValueError("invalid NPY read plan layout")
+        self._offset = start
+        self._end = end
+        self._count = count
+        self._shape = []
+        rank: int = len(shape)
+        self._shape.resize(rank)
+        self._shape.copy_from(shape)
+        self._strides = []
+        self._strides.resize(rank)
+        if count != 0:
+            step: int = 8
+            for i in range(rank):
+                axis: int = i if fortran_order else rank - 1 - i
+                self._strides[axis] = step
+                step *= self._shape[axis]
+
+    def shape(self) -> list[int]:
+        """Copy the extents in logical axis order."""
+        out: list[int] = []
+        out.resize(len(self._shape))
+        out.copy_from(self._shape)
+        return out
+
+    def size(self) -> int:
+        """Return the number of logical elements."""
+        return self._count
+
+    def at(self, data: NpyBuffer, indices: list[int]) -> float:
+        """Read one element from a buffer with the layout used to make this plan."""
+        if data.size() < self._end:
+            raise ValueError("NPY buffer is too short for the read plan")
+        rank: int = len(self._strides)
+        if len(indices) != rank:
+            raise IndexError("NPY index rank does not match the array")
+        offset: int = self._offset
+        for axis in range(rank):
+            extent: int = self._shape[axis]
+            index: int = indices[axis]
+            if index < 0:
+                index += extent
+            if index < 0 or index >= extent:
+                raise IndexError("NPY index out of range")
+            offset += index * self._strides[axis]
+        return mem.read_f64(_npy_ptr(data._address(), offset))
+
+
+def _npy_require_direct(data: NpyBuffer, header: NpyHeader) -> None:
+    if _npy_big_endian(data, header) or (header.data_offset & 7) != 0:
+        raise ValueError("NPY read plan requires aligned little-endian float64 data")
+
+
+def plan_npy_read_f64(data: NpyBuffer, offset: int = 0,
+                      max_header_size: int = _NPY_HEADER_LIMIT) -> NpyReadPlanF64:
+    """Prepare logical indexing without copying the original payload."""
+    header: NpyHeader = inspect_npy(data, offset, max_header_size)
+    _npy_require_direct(data, header)
+    end: int = header.end_offset()
+    return NpyReadPlanF64(header.shape, header.data_offset, end, header.count, header.fortran_order)

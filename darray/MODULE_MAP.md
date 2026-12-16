@@ -15,6 +15,8 @@ Paths are relative to this folder.
 | `order.tg` | Public dense float64 sort, integer permutations, and insertion indices |
 | `_order_kernel.tg` | Float64 key order, stable radix and short-lane permutations, scratch reuse |
 | `_search_kernel.tg` | Direct float64 insertion search, interleaved probes and ordered traversals |
+| `npy.tg`, `npy_view.tg` | Public NPY interchange and reusable float64 indexing metadata |
+| `_npy_buffer.tg`, `_npy_parse.tg`, `_npy_format.tg`, `_npy_f64.tg` | Packed storage, bounded NPY literals, header and payload handling, and native float64 conversion |
 | `_dense.tg` | Owned float64 dense arrays, shape validation, broadcasting and sum |
 | `_matrix.tg` | Packed float64 matrices, shared multiplication, transpose and dot product |
 | `_matmul.tg` | Vector promotion, stacked matrix broadcasting, exact-shape output and reusable workspace |
